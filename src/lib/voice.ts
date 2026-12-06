@@ -1,4 +1,5 @@
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, env } from '../config'
+import * as whisper from './whisper'
 import { getMic } from './audio'
 import { speakingNow, speakingSince } from './tts'
 import { startVad, type Vad } from './vad'
@@ -332,7 +333,7 @@ function isEcho(heard: string, spoken: string): boolean {
  * apart in one glance.
  */
 export const diag = {
-  /** Which input engine is running: 'elevenlabs' (VAD+Scribe) or 'browser'. */
+  /** Which input engine is running: 'elevenlabs' (VAD+Scribe), 'local' (VAD+Whisper) or 'browser'. */
   engine: 'browser',
   /** Whether the microphone pipeline is live. */
   running: false,
@@ -398,12 +399,72 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
     )
     return { stop: () => {}, live: () => false }
   }
-  diag.engine = caps().stt ? 'elevenlabs' : 'browser'
-  return caps().stt ? startElevenVoice(h) : startBrowserVoice(h)
+  const engine = pickEngine()
+  diag.engine = engine
+  if (engine === 'browser') return startBrowserVoice(h)
+  // Fetch the model now, while the boot sequence plays, not on the first word.
+  if (engine === 'local') {
+    void whisper.load().then((model) => {
+      if (!model) {
+        h.onError(
+          'Speech recognition could not load on this computer' +
+            (whisper.lastError ? ` (${whisper.lastError.slice(0, 80)})` : '') +
+            '. Add an ElevenLabs key, or use Chrome.',
+        )
+      }
+    })
+  }
+  return startSegmentVoice(h, engine === 'local' ? transcribeLocally : transcribeWithScribe)
 }
 
-/** VAD + ElevenLabs Scribe. */
-async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
+/**
+ * Which ears to use.
+ *
+ *   elevenlabs — a key is configured: Scribe, through the bridge. Best.
+ *   browser    — Chrome or Edge with no key: their built-in recogniser.
+ *   local      — anywhere that recogniser cannot work: the desktop app
+ *                (Electron has the API but not Google's keys, so it fails on
+ *                every utterance) and browsers that lack it entirely. Whisper,
+ *                on this machine. VITE_STT=local forces it anywhere.
+ */
+function pickEngine(): 'elevenlabs' | 'browser' | 'local' {
+  if (caps().stt) return 'elevenlabs'
+  if (env.stt === 'local') return 'local'
+  const hasRecogniser = Boolean(
+    (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition,
+  )
+  if (/\bElectron\//.test(navigator.userAgent) || !hasRecogniser) return 'local'
+  return 'browser'
+}
+
+/** ElevenLabs Scribe, via the bridge, which holds the key. */
+async function transcribeWithScribe(blob: Blob): Promise<string> {
+  const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
+    method: 'POST',
+    headers: { 'content-type': blob.type || 'audio/webm' },
+    body: blob,
+  })
+  if (!res.ok) throw new SttHttpError(res.status)
+  const { text } = (await res.json()) as { text?: string }
+  return text ?? ''
+}
+
+/** Whisper, in this page. */
+const transcribeLocally = (blob: Blob) => whisper.transcribe(blob)
+
+class SttHttpError extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super(`stt ${status}`)
+    this.status = status
+  }
+}
+
+/** VAD-cut segments, each transcribed by Scribe or by local Whisper. */
+async function startSegmentVoice(
+  h: VoiceHandlers,
+  stt: (blob: Blob) => Promise<string>,
+): Promise<Voice> {
   let lastWake = 0
   let vad: Vad | null = null
 
@@ -450,20 +511,19 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
     if (mode === 'deaf') return
     const t0 = performance.now()
     try {
-      const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
-        method: 'POST',
-        headers: { 'content-type': blob.type || 'audio/webm' },
-        body: blob,
-      })
-      diag.idleMs = Math.round(performance.now() - t0)
-      if (!res.ok) {
+      let text: string
+      try {
+        text = await stt(blob)
+      } catch (err) {
+        if (!(err instanceof SttHttpError)) throw err
+        diag.idleMs = Math.round(performance.now() - t0)
         diag.restarts++
-        diag.lastError = `stt ${res.status}`
-        drop(`transcription failed (${res.status})`)
+        diag.lastError = err.message
+        drop(`transcription failed (${err.status})`)
         return
       }
-      const { text } = (await res.json()) as { text?: string }
-      const said = (text ?? '').trim()
+      diag.idleMs = Math.round(performance.now() - t0)
+      const said = text.trim()
       diag.lastError = ''
 
       if (!said) {
@@ -500,7 +560,11 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
     } catch (err) {
       diag.restarts++
       diag.lastError = String(err)
-      drop('could not reach the speech service')
+      drop(
+        stt === transcribeLocally
+          ? 'local speech recognition failed'
+          : 'could not reach the speech service',
+      )
     }
   }
 

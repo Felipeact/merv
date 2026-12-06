@@ -133,6 +133,46 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey MERV"**.
 > It has to be a real browser window. Embedded preview panes block the
 > microphone, so MERV will look perfectly alive and simply never respond.
 
+## Desktop app
+
+MERV also runs as an app on your computer: it lives in the tray (menu bar on a
+Mac), starts with the computer if you want, keeps listening for "Hey MERV" with
+its window closed, and has a hotkey to talk from anywhere.
+
+```bash
+npm install
+npm run desktop          # build the interface and open the app
+npm run desktop:build    # make an installer for this computer, in release/
+```
+
+`desktop:build` makes a **.dmg** on a Mac, an **.exe** installer on Windows, and an
+**.AppImage** on Linux. Build each one on the platform it's for. Then install
+it like any other app. It still uses your Claude Code login, so `claude` must
+be signed in on this computer.
+
+| | |
+|---|---|
+| **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Allow actions** (the `--writes` switch) · **Start with this computer** · Open logs folder · Quit |
+| **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
+| **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
+
+**Hearing without a key.** The browser's free speech recognition works only in
+Chrome and Edge, not in desktop apps, so with no ElevenLabs key the app uses
+**Whisper on your own computer** instead. The first time, it downloads a speech
+model (about 80 MB, kept afterwards); after that nothing you say leaves the
+machine. With an ElevenLabs key, the app uses ElevenLabs as the browser does.
+To use Whisper in the browser too, set `VITE_STT=local`.
+
+**The first time you open it:** the app isn't signed with an Apple or Microsoft
+developer certificate, so the system warns you. On a Mac, right-click the app →
+**Open** → **Open**. On Windows, **More info** → **Run anyway**. macOS then asks for
+the microphone; allow it.
+
+> Run either the desktop app or `npm start`, not both: they share the
+> bridge's port (8787), and the app says so if it's taken. To use MERV from your
+> phone, use `npm run remote`, which also serves the phone.
+
 ## Use it from your phone, anywhere
 
 MERV can run on your computer and be used from your phone over any connection,
@@ -462,6 +502,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | Variable | Effect |
 |---|---|
 | `VITE_BACKEND` | `bridge` (default) or `direct` |
+| `VITE_STT` | `local` to use Whisper on this computer even where the browser has its own speech recognition |
 | `VITE_BRIDGE_URL` | Where to reach the bridge. Default: `ws://localhost:8787` on this machine, or `/bridge` on the page's own address anywhere else |
 | `VITE_TTS_ENGINE` | `system` or `kokoro` |
 | `VITE_KOKORO_VOICE` | Voice for the Kokoro engine |
@@ -552,7 +593,7 @@ not forward it.
 
 `npm test` runs the bridge's tests with Node's built-in runner. They cover the
 network binding, the tool policy, the dashboard store, the MCP server allowlist
-the WSL browser relay, which runs only under WSL, and the `/bridge` proxy used for remote access. The network and allowlist tests start the
+the WSL browser relay, which runs only under WSL, the `/bridge` proxy used for remote access, the phone's `/ask` endpoint and Shortcuts, and the local speech recogniser's cleanup. The network and allowlist tests start the
 bridge on a random loopback port, and none of the tests opens an agent session.
 
 ---

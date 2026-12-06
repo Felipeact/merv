@@ -38,6 +38,12 @@ import {
   fileRoots,
 } from './policy.mjs'
 
+// Run by the desktop app as its own binary in Node mode. The flag has done its
+// job by now; left in the environment, every MCP server and tool this bridge
+// starts would inherit it, and any of them that is itself an Electron app
+// would start as bare Node instead.
+delete process.env.ELECTRON_RUN_AS_NODE
+
 const PORT = Number(process.env.MERV_BRIDGE_PORT ?? 8787)
 
 /**

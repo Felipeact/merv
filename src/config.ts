@@ -88,6 +88,19 @@ export const QUICK_LISTEN =
   typeof location !== 'undefined' && new URLSearchParams(location.search).has('listen')
 
 /**
+ * Power on at load, with no click: the desktop app's way in. Browsers refuse
+ * audio before a gesture, but the desktop app lifts that rule for its own page
+ * (desktop/main.cjs), so MERV can start with the computer, hidden in the tray,
+ * already waiting for his name. Skips the boot show too: a fanfare from a
+ * window nobody opened is the last thing anyone wants at login.
+ */
+export const AUTOSTART =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).has('autostart')
+
+/** Either way in skips the boot sequence and its music. */
+export const QUICK_BOOT = QUICK_LISTEN || AUTOSTART
+
+/**
  * The bridge's address when nothing is configured.
  *
  * On this machine the page talks to the bridge directly on localhost:8787. Opened
@@ -175,6 +188,8 @@ export const env = {
   elevenVoiceId:
     str(import.meta.env.VITE_ELEVENLABS_VOICE_ID) ?? 'JBFqnCBsd6RMkjVDRZzb',
   porcupineKey: str(import.meta.env.VITE_PICOVOICE_ACCESS_KEY) ?? '',
+  /** 'local' forces on-device Whisper even where the browser has a recogniser. */
+  stt: str(import.meta.env.VITE_STT)?.toLowerCase() ?? '',
 }
 
 /** `claude-opus-5` is the strongest model; `claude-sonnet-5` trades a little
