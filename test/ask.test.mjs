@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from '../bridge/ask.mjs'
+import { PROMPT_WEAR, askReply, forSpeech, isGoodbye, makeMemory, questionFrom, tokenMatches, wantsReply, wearFrom } from '../bridge/ask.mjs'
 import { phoneAddresses } from '../desktop/phone.mjs'
 
 const SERVER = fileURLToPath(new URL('../bridge/server.mjs', import.meta.url))
@@ -54,7 +54,7 @@ test('follow-ups carry the last few minutes, then forget', () => {
 })
 
 test('a JSON reply always has every key, and a link that opens the Shortcut', () => {
-  assert.deepEqual(askReply({ say: 'Thirty.' }), { say: 'Thirty.', shortcut: '', input: '', url: '' })
+  assert.deepEqual(askReply({ say: 'Thirty.' }), { say: 'Thirty.', shortcut: '', input: '', url: '', more: 'no' })
   assert.equal(askReply({}).say, 'Done.')
   const r = askReply({ say: 'Texting Ana now.', shortcut: 'Text Someone', input: 'Ana, dinner is at 8 & bring wine?' })
   assert.equal(r.shortcut, 'Text Someone')
@@ -172,4 +172,46 @@ test('a wrong token, asked for JSON, says so in words the Shortcut can read out'
   const r = await post(on.port, { path: '/ask?format=json', headers: { authorization: 'Bearer nope' }, body: 'hi' })
   assert.equal(r.status, 401)
   assert.match(JSON.parse(r.text).say, /token/)
+})
+
+/* ------------------------------------------------------------- wearables */
+
+test('the Watch and earbuds are told apart, and anything else is the phone', () => {
+  assert.equal(wearFrom('watch'), 'watch')
+  assert.equal(wearFrom('AirPods'), 'ears')
+  assert.equal(wearFrom('ears'), 'ears')
+  assert.equal(wearFrom(''), 'phone')
+  assert.equal(wearFrom('toaster'), 'phone')
+  assert.match(PROMPT_WEAR.watch, /Apple Watch/)
+  assert.equal(PROMPT_WEAR.phone, '')
+})
+
+test('a conversation stays open only while MERV asked something back', () => {
+  assert.equal(wantsReply('Which Ana, your sister or the one from work?'), true)
+  assert.equal(wantsReply('Shall I add it? '), true)
+  assert.equal(wantsReply('Done. It is 18 degrees.'), false)
+  assert.equal(askReply({ say: 'Which one?', more: true }).more, 'yes')
+  // A Shortcut to run ends the turn: the phone goes off to run it.
+  assert.equal(askReply({ say: 'Which one?', more: true, shortcut: 'Text' }).more, 'no')
+})
+
+test('goodbyes end it at once, and a real question is not one', () => {
+  for (const q of ['Thanks', 'thank you Merv.', "that's all", 'No thanks', 'stop', 'Obrigado', 'never mind']) {
+    assert.equal(isGoodbye(q), true, q)
+  }
+  for (const q of ['stop the music', 'no, the other Ana', 'thanks, and what about tomorrow?', '', 'what is nothing']) {
+    assert.equal(isGoodbye(q), false, q)
+  }
+})
+
+test('from the earbuds, a goodbye is answered without running MERV, and closes the loop', async () => {
+  const r = await post(on.port, {
+    path: '/ask?format=json&from=airpods',
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ text: 'thanks' }),
+  })
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.text)
+  assert.equal(j.more, 'no')
+  assert.ok(j.say)
 })

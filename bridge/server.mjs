@@ -20,7 +20,20 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
-import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
+import {
+  ASK_MAX_BYTES,
+  PROMPT_HEADLESS,
+  PROMPT_HEADLESS_ACTIONS,
+  PROMPT_WEAR,
+  askReply,
+  forSpeech,
+  isGoodbye,
+  makeMemory,
+  questionFrom,
+  tokenMatches,
+  wantsReply,
+  wearFrom,
+} from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
@@ -935,9 +948,11 @@ const handleRequest = async (req, res) => {
     // Shortcut can hand straight to Speak Text, but which has nowhere to put
     // an action, so MERV is not offered one. Refusals take the same shape, so
     // the Shortcut reads out "check the token" rather than nothing.
-    const json =
-      new URL(req.url, 'http://x').searchParams.get('format') === 'json' ||
-      /application\/json/i.test(req.headers.accept ?? '')
+    const params = new URL(req.url, 'http://x').searchParams
+    const json = params.get('format') === 'json' || /application\/json/i.test(req.headers.accept ?? '')
+    // The Watch or earbuds (?from=watch, ?from=airpods): shorter answers, and
+    // with earbuds the conversation can stay open (askReply's `more`).
+    const wear = wearFrom(params.get('from'))
     const reply = (code, text) => {
       res.writeHead(code, {
         'content-type': `${json ? 'application/json' : 'text/plain'}; charset=utf-8`,
@@ -960,16 +975,18 @@ const handleRequest = async (req, res) => {
     }
     const question = questionFrom(body, req.headers['content-type'])
     if (!question) return reply(400, 'I did not catch a question.')
-    console.log('[merv] question from the phone')
+    console.log(`[merv] question from the ${wear === 'phone' ? 'phone' : wear === 'watch' ? 'watch' : 'earbuds'}`)
     phoneAsked()
     const send = (answer) => {
       if (!json) return reply(200, answer.say || 'Done.')
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(askReply(answer)))
+      res.end(JSON.stringify(askReply({ ...answer, more: answer.more ?? (wear === 'ears' && wantsReply(answer.say)) })))
     }
+    // "Thanks", "that's all": the conversation is over. No agent, no wait.
+    if (isGoodbye(question)) return send({ say: 'Anytime.', more: false })
     // One at a time: two phones, or a retry while the first is still running,
     // should queue rather than race two agents over the same dashboard.
-    const run = askQueue.then(() => answerHeadless(question, { actions: json }))
+    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear }))
     askQueue = run.catch(() => {})
     try {
       const answer = await run
@@ -1399,7 +1416,7 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
-async function answerHeadless(question, { actions = false } = {}) {
+async function answerHeadless(question, { actions = false, wear = 'phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
   let shortcut = null
@@ -1434,6 +1451,7 @@ async function answerHeadless(question, { actions = false } = {}) {
           PROMPT_DASH,
           PROMPT_TOOLS,
           PROMPT_HEADLESS,
+          PROMPT_WEAR[wear] ?? '',
           phone.merv_phone ? PROMPT_HEADLESS_ACTIONS : '',
         ].join(''),
         ...baseOptions(),
