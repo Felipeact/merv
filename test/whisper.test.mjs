@@ -13,7 +13,7 @@ test('sound tags are not words', () => {
 })
 
 test('the subtitle endings Whisper invents from silence are dropped', () => {
-  for (const ghost of ['Thank you.', 'thank you', 'Thanks for watching!', 'you', '...']) {
+  for (const ghost of ['Thank you.', 'thank you', 'Thanks for watching!', 'you', '...', 'Bye bye.', 'Bye.']) {
     assert.equal(cleanTranscript(ghost), '', ghost)
   }
 })
