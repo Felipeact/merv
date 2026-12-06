@@ -3,6 +3,7 @@ import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
+import { Orb } from './ui/Orb'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
 import { registerActions } from './lib/actions'
@@ -67,10 +68,10 @@ const newId = () =>
 /** The same mishearings voice.ts accepts for the wake word — otherwise a turn
  *  that woke him as "murph" gets that word sent on to the model as a question. */
 const NAME = '(?:merv|merve|murv|mirv|merf|murf|murph|mervs)'
-/** A bare vocative — "Merv", "hey merv" — with nothing asked. */
-const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
+/** A bare vocative — "Merv", "hey merv", "hello merv" — with nothing asked. */
+const BARE_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Merv, what's the weather". */
-const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+const LEADING_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
 
 export default function App() {
   const store = useStore
@@ -763,6 +764,9 @@ export default function App() {
         <>
           <Dashboard />
           <Hud embedded />
+          {/* The core view has the full reactor; the dashboard (what a phone
+              shows) gets the orb so waking up is visible at arm's length. */}
+          <Orb />
         </>
       )}
       <Boot />
