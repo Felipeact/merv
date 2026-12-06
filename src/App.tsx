@@ -339,6 +339,9 @@ export default function App() {
     // only moves after the first await — so without this a double press boots
     // twice, arming two voice loops and two download polls.
     if (booting.current) return
+    // Nothing starts him while the lock screen is up, setup included: a clap
+    // (or the voice line you are recording) must not boot him behind it.
+    if (!lock.isOpen()) return
     booting.current = true
 
     try {
@@ -663,7 +666,9 @@ export default function App() {
    * about a feature nobody asked for would be worse than quietly doing without.
    */
   useEffect(() => {
-    if (phase !== 'offline') return
+    // Not while the lock screen is up: it needs the microphone for voice
+    // setup, and a sound there must not start him.
+    if (phase !== 'offline' || lock.gate.mode !== 'open') return
     let live: { stop: () => void } | null = null
     let gone = false
     void listenForClap(() => {
@@ -677,7 +682,7 @@ export default function App() {
       live?.stop()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase])
+  }, [phase, lock.gate.mode])
 
   // -- level pump + keys ----------------------------------------------------
 
