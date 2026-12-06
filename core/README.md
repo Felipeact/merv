@@ -53,6 +53,7 @@ merv-core logs        follow the log
 merv-core update      update now
 merv-core login       sign in to Claude again
 merv-core actions on  let MERV run your phone Shortcuts (off by default)
+merv-core lock-reset  forget the code, face and voice; MERV asks for them again
 ```
 
 ## Your PC as a terminal

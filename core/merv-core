@@ -58,6 +58,19 @@ actions() {
   echo "Actions are $1."
 }
 
+# Forget the code, face and voice, so the next screen to open MERV sets them up
+# again. Kept as a dated copy rather than deleted, in case it was a mistake.
+lock_reset() {
+  local file="$MERV_HOME_DIR/.merv/lock.json"
+  if ! root test -e "$file"; then
+    echo "No lock is set up; MERV will ask for one on the next screen that opens it."
+    return 0
+  fi
+  root mv "$file" "$file.reset-$(date +%Y%m%d-%H%M%S)"
+  root systemctl restart merv-core
+  echo "Lock cleared. Reload MERV and it will ask for a code, your face and your voice again."
+}
+
 case "${1:-help}" in
   info) info ;;
   status) systemctl status merv-core --no-pager ;;
@@ -68,6 +81,7 @@ case "${1:-help}" in
   update) update "${2:-}" ;;
   login) as_user claude ;;
   actions) actions "${2:-}" ;;
+  lock-reset) lock_reset ;;
   settings) root "${EDITOR:-nano}" "$ENV_FILE" && root systemctl restart merv-core ;;
   *)
     cat <<'HELP'
@@ -81,6 +95,7 @@ merv-core — MERV Core on this mini PC
   update          update now (it also updates itself every night)
   login           sign in to Claude again (if MERV says he's signed out)
   actions on|off  let MERV act (run phone Shortcuts, shell, files) or only answer
+  lock-reset      forget the code, face and voice; MERV asks for them again
   settings        edit /etc/merv/core.env, then restart
 HELP
     ;;

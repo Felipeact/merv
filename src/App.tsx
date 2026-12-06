@@ -28,6 +28,7 @@ import {
   warm,
   interrupt,
   watchServers,
+  watchChecks,
   watchPanels,
   watchBlades,
   watchCapture,
@@ -79,6 +80,23 @@ const NAME = '(?:merv|merve|murv|mirv|merf|murf|murph|mervs)'
 const BARE_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Merv, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+
+
+/** Resolves once the bridge's start-up checks are done, or after `capMs`. */
+function checksSettled(capMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (useStore.getState().checksDone) return resolve()
+    const stop = useStore.subscribe((s) => {
+      if (s.checksDone) finish()
+    })
+    const timer = setTimeout(finish, capMs)
+    function finish() {
+      stop()
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+}
 
 export default function App() {
   const store = useStore
@@ -408,6 +426,7 @@ export default function App() {
     s.setPhase('boot')
 
     watchServers((servers) => store.getState().setConnected(servers))
+    watchChecks((items, done) => store.getState().setChecks(items, done))
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
 
@@ -552,6 +571,11 @@ export default function App() {
     // still rising as the reactor lands.
     await new Promise((r) => setTimeout(r, QUICK_BOOT ? 300 : 9200)) // boot sequence
     await warming
+    // The boot log shows real checks — Claude signed in, each connector up —
+    // so the dashboard waits for them to settle, and opens already connected.
+    // Capped: a connector that is slow to answer connects on first use, and
+    // is not worth holding the whole interface for.
+    if (usingBridge && !QUICK_BOOT) await checksSettled(12_000)
     store.getState().setConnected(connectedLabels())
 
     // The analyser is what makes the reactor pulse with your voice. It needs a

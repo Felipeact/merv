@@ -45,6 +45,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
+import { runChecks } from './checks.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -1972,6 +1973,19 @@ wss.on('connection', (socket, req) => {
       socket.close()
     }
   })()
+
+  // The start-up checks the boot sequence shows: Claude's sign-in and every
+  // connector's live state, asked of this session before anyone speaks, so
+  // the dashboard opens with them already connected. Once they are in, the
+  // HUD's server list is refreshed with what actually answered.
+  void runChecks(session, send, { isClosed: () => closed }).then(({ servers }) => {
+    if (closed || !servers.length) return
+    const usable = servers
+      .filter((s) => s.status !== 'needs-auth' && s.status !== 'failed' && s.status !== 'disabled')
+      .map((s) => s.name)
+    send({ type: 'ready', servers: usable })
+    console.log(`[merv] start-up checks: ${usable.length}/${servers.length} connectors usable`)
+  })
 
   socket.on('message', (raw) => {
     let msg

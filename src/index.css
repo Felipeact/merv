@@ -925,6 +925,24 @@ kbd {
 .boot-log-line::before { content: '\203a  '; opacity: 0.5; }
 @keyframes bootLogIn { from { opacity: 0; transform: translateX(-8px) } }
 
+/* The real start-up checks: one line per service, spread across columns so a
+   long connector list never runs down into the centre stage. */
+.boot-log:has(.boot-check) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  column-gap: 28px;
+  opacity: 0.85;
+  white-space: pre;
+}
+.boot-check { overflow: hidden; text-overflow: ellipsis; }
+.boot-check[data-state='pending'] { opacity: 0.55; animation: bootLogIn 0.25s ease both, bootBlink 1s steps(1) infinite; }
+.boot-check[data-state='ok'] { color: #eafcff; }
+.boot-check[data-state='warn'] { color: #ffc861; }
+.boot-check[data-state='fail'] { color: #ff6b6b; }
+.boot-check[data-state='off'],
+.boot-check[data-state='standby'] { opacity: 0.55; }
+.boot-check-detail { opacity: 0.6; }
+
 /* -- beats 2-4: the centre stage --------------------------------------- */
 
 .boot-stage {

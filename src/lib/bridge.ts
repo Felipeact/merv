@@ -35,6 +35,16 @@ type Frame = {
   seconds?: number
   when?: string
   servers?: Array<string | { name?: string }>
+  items?: Check[]
+  done?: boolean
+}
+
+/** One start-up check, as the boot sequence shows it (bridge/checks.mjs). */
+export type Check = {
+  id: string
+  name: string
+  state: 'pending' | 'ok' | 'warn' | 'fail' | 'off' | 'standby'
+  detail: string
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -52,6 +62,16 @@ export const bridgeServers = () => servers
 let onServers: ((s: string[]) => void) | null = null
 export function watchServers(fn: (s: string[]) => void) {
   onServers = fn
+}
+
+/** The start-up checks: Claude's sign-in and each connector's live state,
+ *  pushed as they settle. The latest is kept so a late subscriber still sees
+ *  where things are. */
+let checks: { items: Check[]; done: boolean } | null = null
+let onChecks: ((items: Check[], done: boolean) => void) | null = null
+export function watchChecks(fn: (items: Check[], done: boolean) => void) {
+  onChecks = fn
+  if (checks) fn(checks.items, checks.done)
 }
 
 /** Panels arrive out of band — they're pushed while a turn is in flight,
@@ -177,6 +197,9 @@ function dispatch(ws: WebSocket) {
         .filter(Boolean)
       onServers?.(servers)
       firstReady.resolve()
+    } else if (msg.type === 'checks' && Array.isArray(msg.items)) {
+      checks = { items: msg.items, done: !!msg.done }
+      onChecks?.(checks.items, checks.done)
     } else if (msg.type === 'panel' && msg.panel) {
       onPanel?.(msg.panel)
     } else if (msg.type === 'blade' && msg.blade) {

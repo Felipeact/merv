@@ -1,3 +1,4 @@
+import type { Check } from './lib/bridge'
 import { create } from 'zustand'
 import type { DashState } from './lib/dash'
 import { agentFor, type AgentId } from './lib/agents'
@@ -237,6 +238,9 @@ type State = {
   activeTool: string | null
   error: string | null
   connected: string[]
+  /** The start-up checks shown during boot, and whether they have settled. */
+  checks: Check[]
+  checksDone: boolean
   /** Name of the speech-synthesis voice in use, shown in the HUD. */
   voice: string
   /** Whether the camera is on and hands are being tracked. Store-backed rather
@@ -285,6 +289,7 @@ type State = {
   setActiveTool: (t: string | null) => void
   setError: (e: string | null) => void
   setConnected: (c: string[]) => void
+  setChecks: (items: Check[], done: boolean) => void
   pushTurn: (t: Turn) => void
   appendToLastTurn: (text: string) => void
 
@@ -305,6 +310,8 @@ export const useStore = create<State>((set) => ({
   activeTool: null,
   error: null,
   connected: [],
+  checks: [],
+  checksDone: false,
   voice: '',
   gestures: false,
   looking: null,
@@ -391,6 +398,7 @@ export const useStore = create<State>((set) => ({
     }),
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
+  setChecks: (checks, checksDone) => set({ checks, checksDone }),
   pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
   appendToLastTurn: (text) =>
     set((s) => {
