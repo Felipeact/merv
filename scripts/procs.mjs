@@ -26,6 +26,7 @@ import { cpSync, existsSync, mkdirSync } from 'node:fs'
  */
 export function vendorWasm() {
   vendorSpeechRuntime()
+  vendorFaceModels()
   const from = 'node_modules/@mediapipe/tasks-vision/wasm'
   const to = 'public/mediapipe'
   if (!existsSync(from)) return // gesture control is optional; carry on without it
@@ -63,6 +64,31 @@ function vendorSpeechRuntime() {
     }
   } catch (err) {
     console.warn(`  could not vendor the speech runtime: ${err.message}`)
+  }
+}
+
+/**
+ * The face models for the lock screen's face unlock (src/lib/faceid.ts):
+ * detection, the mesh that aligns a face, the descriptor that is matched, and
+ * the two checks that reject photos and screens. About 10 MB, served from our
+ * own origin so face unlock works offline and nothing about a face leaves the
+ * computer.
+ */
+function vendorFaceModels() {
+  const from = 'node_modules/@vladmandic/human/models'
+  const to = 'public/human-models'
+  const names = ['blazeface', 'facemesh', 'faceres', 'antispoof', 'liveness']
+  if (!existsSync(from)) return
+  try {
+    mkdirSync(to, { recursive: true })
+    for (const n of names) {
+      for (const ext of ['json', 'bin']) {
+        const f = `${n}.${ext}`
+        if (existsSync(`${from}/${f}`) && !existsSync(`${to}/${f}`)) cpSync(`${from}/${f}`, `${to}/${f}`)
+      }
+    }
+  } catch (err) {
+    console.warn(`  could not vendor the face models: ${err.message}`)
   }
 }
 

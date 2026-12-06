@@ -22,6 +22,7 @@ import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
 import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
+import { makeLock } from './lock.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -745,6 +746,87 @@ function pageBase(asked) {
 // One HTTP server for both the speech proxy and the WebSocket upgrade.
 const http = await import('node:http')
 
+// The lock (bridge/lock.mjs). Off until a code is set; the desktop app asks
+// for one on first start.
+const LOCK_IDLE_MIN = Number(process.env.MERV_LOCK_IDLE_MIN) || 10
+const lock = makeLock({ file: join(MERV_HOME, 'lock.json'), idleMs: LOCK_IDLE_MIN * 60_000 })
+
+/**
+ * The phone, which the lock does not cover: a page from the tailnet address
+ * (its https origin is named in MERV_ALLOWED_ORIGINS), or a request that came
+ * through our own phone proxy, which marks what it forwards for the tailnet
+ * name (desktop/main.cjs, vite.config.ts). Everything else is this computer.
+ */
+function fromPhone(req) {
+  const origin = req.headers.origin
+  if (origin && origin.startsWith('https://') && EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
+  return req.headers['x-merv-remote'] === '1'
+}
+
+/** Routes that stay open while locked. /ask has its own token. */
+const OPEN_WHILE_LOCKED = /^\/(health|lock(\/.*)?|ask)(\?|$)/
+
+async function readJson(req, max = 64 * 1024) {
+  let text = ''
+  for await (const chunk of req) {
+    text += chunk
+    if (text.length > max) throw new Error('too large')
+  }
+  return text ? JSON.parse(text) : {}
+}
+
+/** GET /lock, POST /lock/{unlock,setup,enroll,forget,now,touch}. */
+async function handleLock(req, res, cors) {
+  const path = (req.url ?? '').split('?')[0]
+  const json = (code, body) => {
+    res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify(body))
+  }
+  if (fromPhone(req)) return json(404, { error: 'The lock is for this computer only.' })
+  if (path === '/lock' && req.method === 'GET') return json(200, lock.status())
+  if (req.method !== 'POST') return json(405, { error: 'POST' })
+  // A form on another site can POST here without the page's Origin check
+  // seeing anything wrong only if it sends none, so a POST must name ours.
+  if (!req.headers.origin) return json(403, { error: 'Origin required' })
+  let body
+  try {
+    body = await readJson(req)
+  } catch {
+    return json(400, { error: 'Bad request' })
+  }
+  let out
+  switch (path) {
+    case '/lock/unlock':
+      out =
+        body.kind === 'code'
+          ? lock.unlockWithCode(body.code)
+          : lock.unlockWith(body.kind, body.sample)
+      if (out.ok) console.log(`[merv] unlocked with ${body.kind}`)
+      else if (body.kind === 'code') console.warn('[merv] wrong unlock code')
+      break
+    case '/lock/setup':
+      out = lock.setCode(body.current, body.code)
+      break
+    case '/lock/enroll':
+      out = lock.enroll(body.kind, body.sample, { replace: Boolean(body.replace) })
+      break
+    case '/lock/forget':
+      out = lock.forget(body.kind)
+      break
+    case '/lock/now':
+      lock.lockNow('asked')
+      out = { ok: true }
+      break
+    case '/lock/touch':
+      lock.touch()
+      out = { ok: true }
+      break
+    default:
+      return json(404, { error: 'Not found' })
+  }
+  return json(out.ok ? 200 : 400, { ...out, status: lock.status() })
+}
+
 const handleRequest = async (req, res) => {
   if (!hostAllowed(req.headers.host)) {
     console.warn(`[merv] refused http request for host ${req.headers.host ?? '(none)'}`)
@@ -762,6 +844,14 @@ const handleRequest = async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, cors)
     return res.end()
+  }
+
+  if (req.url === '/lock' || req.url?.startsWith('/lock/') || req.url?.startsWith('/lock?')) {
+    return handleLock(req, res, cors)
+  }
+  if (!OPEN_WHILE_LOCKED.test(req.url ?? '') && !fromPhone(req) && lock.isLocked()) {
+    res.writeHead(423, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    return res.end(JSON.stringify({ locked: true }))
   }
 
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
@@ -1172,6 +1262,7 @@ const wss = new WebSocketServer({
       )
       return done(false, 403, 'Forbidden')
     }
+    if (!fromPhone(req) && lock.isLocked()) return done(false, 423, 'Locked')
     done(true)
   },
 })
@@ -1409,7 +1500,23 @@ function baseOptions() {
   }
 }
 
-wss.on('connection', (socket) => {
+// Sockets from this computer's pages, closed when MERV locks (idle or asked),
+// so a brain that was open stops answering the moment the lock screen shows.
+const localSockets = new Set()
+lock.onLock((why) => {
+  console.log(`[merv] locked (${why})`)
+  for (const s of localSockets) s.close(4001, 'locked')
+})
+// Idle relock happens on the next check; make sure there is one.
+setInterval(() => lock.isLocked(), 15_000).unref()
+
+wss.on('connection', (socket, req) => {
+  if (!fromPhone(req)) {
+    localSockets.add(socket)
+    socket.on('close', () => localSockets.delete(socket))
+    // Talking to MERV is activity; the idle lock counts from the last of it.
+    socket.on('message', () => lock.touch())
+  }
   noteSession(1)
   console.log('[merv] client connected')
 

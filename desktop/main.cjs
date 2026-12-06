@@ -226,7 +226,19 @@ function toBridgePath(url = '/') {
 /** Headers for the bridge: everything as sent, except Host, which it checks. */
 function forwardHeaders(req) {
   const headers = { ...req.headers, host: `127.0.0.1:${BRIDGE_PORT}` }
+  // The lock covers this computer, not the phone. What arrives here under the
+  // tailnet name is the phone, and the bridge is told so; nobody else may say it.
+  delete headers['x-merv-remote']
+  if (!isLoopbackName(req.headers.host)) headers['x-merv-remote'] = '1'
   return headers
+}
+
+function isLoopbackName(host) {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(`http://${host}`).hostname)
+  } catch {
+    return false
+  }
 }
 
 function proxyHttp(req, res, path) {
@@ -398,6 +410,13 @@ function createWindow(hidden) {
   // Opened by you: the full start-up show. Started hidden at login: quiet, so
   // nothing plays from a window nobody opened.
   void win.loadURL(`${origin}/?autostart${hidden ? '&quiet' : ''}`)
+}
+
+/** Hand the page one of its lock events (src/ui/useLockGate.ts). */
+function pageEvent(name, bringForward) {
+  if (!win) return
+  if (bringForward) show()
+  void win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(name)}))`)
 }
 
 function show() {
@@ -613,6 +632,9 @@ function refreshTray() {
       Menu.buildFromTemplate([
         { label: 'Open MERV', click: show },
         { label: `Talk to MERV  (${HOTKEY_LABEL})`, click: talk },
+        { type: 'separator' },
+        { label: 'Lock now', click: () => pageEvent('merv:lock-now', false) },
+        { label: 'Lock settings…', click: () => pageEvent('merv:lock-settings', true) },
         { type: 'separator' },
         {
           label: 'Allow actions (send, click, run Shortcuts)',

@@ -1,3 +1,4 @@
+import type { ClientRequest, IncomingMessage } from 'node:http'
 import { defineConfig, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -23,7 +24,26 @@ const bridgeProxy: Record<string, ProxyOptions> = {
       const rest = path.replace(/^\/bridge(?=[/?]|$)/, '')
       return rest.startsWith('/') ? rest : `/${rest}`
     },
+    // The desktop lock (bridge/lock.mjs) does not cover the phone. A request
+    // that reached this server under a name other than localhost is the phone,
+    // and the bridge is told so; no caller may set the mark itself.
+    configure: (proxy) => {
+      const mark = (proxyReq: ClientRequest, req: IncomingMessage) => {
+        proxyReq.removeHeader('x-merv-remote')
+        if (!isLoopbackName(req.headers.host)) proxyReq.setHeader('x-merv-remote', '1')
+      }
+      proxy.on('proxyReq', mark)
+      proxy.on('proxyReqWs', mark)
+    },
   },
+}
+
+function isLoopbackName(host: string | undefined): boolean {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(`http://${host}`).hostname)
+  } catch {
+    return false
+  }
 }
 
 /**

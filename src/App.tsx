@@ -4,6 +4,8 @@ import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
+import { LockScreen } from './ui/LockScreen'
+import { useLockGate } from './ui/useLockGate'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
@@ -88,6 +90,8 @@ export default function App() {
    * the phase, the speaker, or the busy state on its way to the floor.
    */
   const turn = useRef(0)
+  // The lock (bridge/lock.mjs): nothing starts until the person is let in.
+  const lock = useLockGate()
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -633,6 +637,7 @@ export default function App() {
     pump()
 
     const onKey = (e: KeyboardEvent) => {
+      if (!lock.isOpen()) return
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if ((e.target as HTMLElement)?.isContentEditable) return
@@ -760,7 +765,8 @@ export default function App() {
           autoTimer = setTimeout(() => void attempt(), 3000)
         }
       }
-      void attempt()
+      // Not before the lock screen has let the person in.
+      void lock.whenOpen.then(attempt)
     }
 
     return () => {
@@ -800,6 +806,15 @@ export default function App() {
       <Boot />
       <Diagnostics />
       <Ignition onStart={() => void powerOn()} />
+      {(lock.gate.mode === 'unlock' || lock.gate.mode === 'setup' || lock.gate.mode === 'manage') &&
+        lock.gate.status && (
+          <LockScreen
+            mode={lock.gate.mode}
+            status={lock.gate.status}
+            onOpen={lock.open}
+            onClose={() => lock.open()}
+          />
+        )}
     </>
   )
 }

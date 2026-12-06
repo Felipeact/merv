@@ -153,7 +153,7 @@ be signed in on this computer.
 | | |
 |---|---|
 | **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
-| **Tray / menu-bar icon** | Open MERV · Talk · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · Open logs folder · Quit |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · Open logs folder · Quit |
 | **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
 | **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
@@ -170,6 +170,33 @@ To use Whisper in the browser too, set `VITE_STT=local`.
 developer certificate, so the system warns you. On a Mac, right-click the app →
 **Open** → **Open**. On Windows, **More info** → **Run anyway**. macOS then asks for
 the microphone; allow it.
+
+### The lock
+
+The desktop app asks for a **code** the first time it opens, then offers to add
+your **face** and your **voice** as quicker ways in. Each step can be skipped,
+and all three can be changed later from **Lock settings…** in the tray.
+
+- MERV locks **when it starts**, after **10 minutes** with nobody talking to it
+  (`MERV_LOCK_IDLE_MIN`), and from **Lock now** in the tray.
+- When locked, it watches for your face and unlocks when it sees you. You can also press
+  **Unlock with my voice** and say the line on screen, or type the code.
+- **The code is the real lock.** Face and voice are only shortcuts: a good photo
+  or a recording can fool recognition of this kind, so the code always works,
+  and face and voice pause after repeated misses. Five wrong codes make you
+  wait 30 seconds, and the wait doubles each time.
+- The lock is enforced by the bridge, not only on screen. While locked, it refuses
+  the brain, the dashboard data and the voice socket to this computer's pages.
+  The phone and the "Hello Merv" Shortcut are not locked; they have their own token.
+- Everything stays on this computer. The code is kept as a salted hash, and
+  face and voice as numbers, in `~/.merv/lock.json`. The face models ship with
+  the app. The voice model (about 100 MB) downloads the first time you set it up.
+- Forgot the code? Quit MERV, delete `~/.merv/lock.json` (on Windows
+  `%USERPROFILE%\.merv\lock.json`), and open it again to set a new one.
+- On Windows, the camera needs **Settings → Privacy & security → Camera →
+  Let desktop apps access your camera**.
+- Switching **Allow actions** or **Phone access** restarts the bridge, which
+  locks MERV again.
 
 > Run either the desktop app or `npm start`/`npm run remote`, not both: they
 > share the bridge's port (8787), and the app says so if it's taken. To use MERV

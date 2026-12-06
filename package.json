@@ -45,6 +45,7 @@
     "@types/three": "^0.185.3",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^6.0.4",
+    "@vladmandic/human": "^3.3.6",
     "dompurify": "^3.4.12",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
