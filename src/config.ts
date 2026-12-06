@@ -71,8 +71,62 @@ export const BACKEND: 'bridge' | 'direct' = choice(
  * `wss://` maps to `https://` on its own, which is why this is a prefix swap
  * rather than a hardcoded scheme.
  */
-export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
+export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? defaultBridgeUrl()
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
+
+/**
+ * Quick start: open MERV's address with `?listen` (from Back Tap, a Control
+ * Center button or a home-screen Shortcut) and he skips the boot sequence and
+ * starts listening on the first tap.
+ *
+ * One tap is the floor, not a design choice: iOS will not start audio or
+ * speech for a page until the user touches it, and nothing a page can do
+ * changes that. The tap is made as cheap as possible instead — the whole
+ * screen is the button, and it goes straight to "Yes, Commander?".
+ */
+export const QUICK_LISTEN =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).has('listen')
+
+/**
+ * Power on at load, with no click: the desktop app's way in. Browsers refuse
+ * audio before a gesture, but the desktop app lifts that rule for its own page
+ * (desktop/main.cjs), so MERV can start with the computer, hidden in the tray,
+ * already waiting for his name. Skips the boot show too: a fanfare from a
+ * window nobody opened is the last thing anyone wants at login.
+ */
+export const AUTOSTART =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).has('autostart')
+
+/** Either way in skips the boot sequence and its music. */
+export const QUICK_BOOT = QUICK_LISTEN || AUTOSTART
+
+/**
+ * The bridge's address when nothing is configured.
+ *
+ * On this machine the page talks to the bridge directly on localhost:8787. Opened
+ * from anywhere else — a phone over Tailscale, say — localhost is the phone
+ * itself, so the page instead reaches the bridge through its own server at
+ * /bridge, which Vite proxies to 127.0.0.1:8787 (see vite.config.ts). That keeps
+ * the bridge on loopback, rides the page's HTTPS for free (a phone only grants
+ * the microphone to a secure page), and needs no second address to configure.
+ */
+function defaultBridgeUrl(): string {
+  if (typeof location === 'undefined') return 'ws://localhost:8787'
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+  if (local) return 'ws://localhost:8787'
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/bridge`
+}
+
+/**
+ * The address the bridge used to be reachable at, whatever BRIDGE_HTTP_URL is
+ * now. A model that has seen one of the bridge's own URLs may echo it back;
+ * from a phone that address is the phone, so it is re-pointed here rather than
+ * treated as a remote URL to fetch through the proxy.
+ */
+export function toBridge(src: string): string {
+  const m = /^http:\/\/(?:localhost|127\.0\.0\.1):8787(\/.*)?$/i.exec(src)
+  return m ? `${BRIDGE_HTTP_URL}${m[1] ?? ''}` : src
+}
 
 /**
  * Speech output engine.
@@ -134,6 +188,8 @@ export const env = {
   elevenVoiceId:
     str(import.meta.env.VITE_ELEVENLABS_VOICE_ID) ?? 'JBFqnCBsd6RMkjVDRZzb',
   porcupineKey: str(import.meta.env.VITE_PICOVOICE_ACCESS_KEY) ?? '',
+  /** 'local' forces on-device Whisper even where the browser has a recogniser. */
+  stt: str(import.meta.env.VITE_STT)?.toLowerCase() ?? '',
 }
 
 /** `claude-opus-5` is the strongest model; `claude-sonnet-5` trades a little

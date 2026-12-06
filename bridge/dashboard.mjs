@@ -473,6 +473,9 @@ export async function handleDash(req, res, cors, ctx) {
   const reply = (code, data) => {
     res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify(data))
+    // Handled. Returning nothing here made the server fall through to its 404
+    // and try to write a second set of headers on every dashboard request.
+    return true
   }
   try {
     const route = `${req.method} ${url.pathname}`

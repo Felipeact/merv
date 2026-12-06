@@ -3,6 +3,8 @@ import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
+import { Orb } from './ui/Orb'
+import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
 import { registerActions } from './lib/actions'
@@ -16,7 +18,7 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { TTS_ENGINE } from './config'
+import { AUTOSTART, QUICK_BOOT, QUICK_LISTEN, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -67,10 +69,10 @@ const newId = () =>
 /** The same mishearings voice.ts accepts for the wake word — otherwise a turn
  *  that woke him as "murph" gets that word sent on to the model as a question. */
 const NAME = '(?:merv|merve|murv|mirv|merf|murf|murph|mervs)'
-/** A bare vocative — "Merv", "hey merv" — with nothing asked. */
-const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
+/** A bare vocative — "Merv", "hey merv", "hello merv" — with nothing asked. */
+const BARE_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Merv, what's the weather". */
-const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+const LEADING_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
 
 export default function App() {
   const store = useStore
@@ -331,6 +333,9 @@ export default function App() {
 
     try {
       await ignite()
+      // Opened with ?listen: the tap that powered him up was the request to
+      // talk, so go straight to listening rather than waiting for his name.
+      if (QUICK_LISTEN) onWake('')
     } catch (err) {
       // The guard must not outlive a failed boot. Audio unlock can be refused,
       // the microphone prompt dismissed, the bridge unreachable at the wrong
@@ -356,12 +361,13 @@ export default function App() {
     // Must happen inside the click handler — browsers won't start an
     // AudioContext or speech synthesis without a user gesture.
     await sfx.unlockAudio()
-    sfx.play('boot')
+    if (!QUICK_BOOT) sfx.play('boot')
     // The score. Must be started from inside this click handler for the same
     // reason as the rest of the audio.
     music.enable()
-    music.playBoot()
-    music.startAmbient()
+    if (!QUICK_BOOT) music.playBoot()
+    // No ambient bed from a window that opened itself at login.
+    if (!AUTOSTART) music.startAmbient()
 
     s.setPhase('boot')
 
@@ -449,6 +455,11 @@ export default function App() {
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break
+        case 'shortcut': {
+          const problem = runShortcut(String(a.name ?? ''), String(a.input ?? ''))
+          if (problem) s.setError(problem)
+          break
+        }
         default:
           console.warn('[merv] unknown ui op:', op, args)
       }
@@ -495,7 +506,7 @@ export default function App() {
     // status bar, rings, suit schematic, reactor power-up — before the live
     // interface takes over. Kept a touch under the boot cue so the music is
     // still rising as the reactor lands.
-    await new Promise((r) => setTimeout(r, 9200)) // boot sequence
+    await new Promise((r) => setTimeout(r, QUICK_BOOT ? 300 : 9200)) // boot sequence
     await warming
     store.getState().setConnected(connectedLabels())
 
@@ -736,6 +747,9 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
 
+    // The desktop app powers him on at launch (see AUTOSTART in config.ts).
+    if (AUTOSTART) void powerOn()
+
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
@@ -763,6 +777,9 @@ export default function App() {
         <>
           <Dashboard />
           <Hud embedded />
+          {/* The core view has the full reactor; the dashboard (what a phone
+              shows) gets the orb so waking up is visible at arm's length. */}
+          <Orb />
         </>
       )}
       <Boot />

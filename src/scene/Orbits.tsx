@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useStore, type OrbitObject } from '../store'
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, toBridge } from '../config'
 
 /**
  * Images revolving around the reactor.
@@ -40,7 +40,8 @@ const DISK_PATH =
  * page CSP is the thing deciding what is loadable and it already refuses the
  * rest.
  */
-function resolveSrc(src: string): string {
+function resolveSrc(raw: string): string {
+  const src = toBridge(raw)
   const path = src.replace(/^file:\/\//, '')
   if (!DISK_PATH.test(path)) return src
   return `${BRIDGE_HTTP_URL}/file?path=${encodeURIComponent(path)}`

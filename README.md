@@ -133,6 +133,214 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey MERV"**.
 > It has to be a real browser window. Embedded preview panes block the
 > microphone, so MERV will look perfectly alive and simply never respond.
 
+## Desktop app
+
+MERV also runs as an app on your computer: it lives in the tray (menu bar on a
+Mac), starts with the computer if you want, keeps listening for "Hey MERV" with
+its window closed, and has a hotkey to talk from anywhere.
+
+```bash
+npm install
+npm run desktop          # build the interface and open the app
+npm run desktop:build    # make an installer for this computer, in release/
+```
+
+`desktop:build` makes a **.dmg** on a Mac, an **.exe** installer on Windows, and an
+**.AppImage** on Linux. Build each one on the platform it's for. Then install
+it like any other app. It still uses your Claude Code login, so `claude` must
+be signed in on this computer.
+
+| | |
+|---|---|
+| **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · Open logs folder · Quit |
+| **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
+| **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
+| **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
+| **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
+
+**Hearing without a key.** The browser's free speech recognition works only in
+Chrome and Edge, not in desktop apps, so with no ElevenLabs key the app uses
+**Whisper on your own computer** instead. The first time, it downloads a speech
+model (about 80 MB, kept afterwards); after that nothing you say leaves the
+machine. With an ElevenLabs key, the app uses ElevenLabs as the browser does.
+To use Whisper in the browser too, set `VITE_STT=local`.
+
+**The first time you open it:** the app isn't signed with an Apple or Microsoft
+developer certificate, so the system warns you. On a Mac, right-click the app →
+**Open** → **Open**. On Windows, **More info** → **Run anyway**. macOS then asks for
+the microphone; allow it.
+
+> Run either the desktop app or `npm start`/`npm run remote`, not both: they
+> share the bridge's port (8787), and the app says so if it's taken. To use MERV
+> from your phone with the app, switch on **Phone access** in its tray menu.
+
+## Use it from your phone, anywhere
+
+MERV can run on your computer and be used from your phone over any connection,
+home Wi-Fi or mobile data, through [Tailscale](https://tailscale.com), a free
+private network between your own devices. Nothing is opened to the internet.
+
+**One-time setup**
+
+1. Install Tailscale on this computer and on your phone, and sign in to the
+   same account on both: <https://tailscale.com/download>
+2. In the [Tailscale admin console](https://login.tailscale.com/admin/dns),
+   turn on **MagicDNS** and **HTTPS Certificates**. Phones only allow the
+   microphone on `https://` pages, and this is what provides it.
+3. Linux only: run `sudo tailscale set --operator=$USER` once so `tailscale
+   serve` works without sudo.
+
+**Every time**
+
+```bash
+npm run remote               # or: npm run remote -- --writes
+```
+
+It builds the interface, starts the bridge and the interface on this computer,
+and runs `tailscale serve`. Then it prints an address like
+`https://my-laptop.tail1234.ts.net`. Open that address on your phone, tap
+**INITIALISE**, and allow the microphone. Ctrl-C stops all of it, the Tailscale
+address included.
+
+**Install it as an app**
+
+- **iPhone (Safari):** Share → **Add to Home Screen**
+- **Android (Chrome):** ⋮ → **Install app** (or **Add to Home screen**)
+- **Desktop Chrome / Edge:** the install icon at the right of the address bar
+
+It then opens full screen with MERV's icon, like any other app. The computer
+still has to be on and running `npm run remote`, because that is where the
+brain lives.
+
+**How it works.** The page reaches the bridge through its own server at
+`/bridge`, and Vite forwards that to the bridge on `127.0.0.1:8787`. The bridge
+never listens on a network interface, and it only accepts the Tailscale address
+because `npm run remote` names it in `MERV_ALLOWED_ORIGINS`. Opened on
+`localhost`, nothing changes: the page talks to the bridge directly, as before.
+
+| Flag | Effect |
+|---|---|
+| `--writes` | Let MERV take real actions, as with `npm start -- --writes` |
+| `--dev` | Serve the live-reloading dev server instead of a build (slow over mobile data) |
+| `--host NAME` | Skip Tailscale and serve under your own HTTPS reverse proxy's name |
+| `--no-serve` | Start MERV only; run the tunnel yourself |
+
+> ⚠️ Use `tailscale serve`, never `tailscale funnel`. Funnel publishes the
+> address to the whole internet, and the bridge has no login of its own: anyone
+> who reached it could drive the agent on your computer. Anyone you share your
+> tailnet with can reach it too.
+
+### iPhone: MERV instead of Siri
+
+iOS doesn't let any app replace Siri, but with Siri switched off you can still
+open MERV with one gesture and talk straight away. Add `?listen` to MERV's
+address: the boot sequence is skipped, the whole screen becomes **TAP TO TALK**,
+and one tap goes straight to "Yes, Commander?". The home-screen app already
+opens this way. One tap is the minimum, because iOS won't let a page use sound
+or the microphone until you touch it.
+
+First make the Shortcut, in the **Shortcuts** app (Siri doesn't need to be on):
+
+1. **+** → **Add Action** → **Open URLs** → enter
+   `https://<your-computer>.<tailnet>.ts.net/?listen` (the address
+   `npm run remote` prints, plus `?listen`).
+2. Name it **Open MERV**.
+
+Then pick how to trigger it (any or all):
+
+| Trigger | Setup |
+|---|---|
+| **Back Tap** | Settings → Accessibility → Touch → Back Tap → Double Tap → **Open MERV**. Double-tap the back of the phone, then tap the screen |
+| **Control Center** (iOS 18) | Swipe down → hold empty space → Add a Control → Shortcut → **Open MERV** |
+| **Lock Screen button** (iOS 18) | Hold the Lock Screen → Customize → replace the flashlight or camera button → Shortcut → **Open MERV** |
+| **Action Button** | iPhone 15 Pro and later only: Settings → Action Button → Shortcut → **Open MERV** |
+
+To stop the microphone prompt every time: in Safari, on MERV's page, tap
+**aA** → Website Settings → Microphone → **Allow**.
+
+### iPhone: "Hello Merv" with the screen off
+
+Only Siri is allowed to keep listening for a wake word while an iPhone is locked
+or in another app, so no app or web page can do that itself. iOS 18's **Vocal
+Shortcuts** can: you train a phrase of your own, and saying it runs a Shortcut.
+The Shortcut below listens for your question, sends it to MERV on your computer,
+and reads the answer aloud, much like talking to Siri. Siri itself can stay off.
+
+`npm run remote` prints the two things you need, the **URL** (ending in
+`/bridge/ask?format=json`) and a **Token**; in the desktop app, they're under
+**Phone setup…** in the tray menu. The token is created once and kept in
+`~/.merv/ask-token`; delete that file to issue a new one.
+
+**1. Build the Shortcut** (Shortcuts app → **+**, name it **Hello Merv**):
+
+| # | Action | Settings |
+|---|---|---|
+| 1 | **Dictate Text** | Stop Listening: *After Pause* |
+| 2 | **Get Contents of URL** | URL: the printed URL · Method: **POST** · Headers: `Authorization` = `Bearer <token>` · Request Body: **JSON**, key `text` = *Dictated Text* |
+| 3 | **Get Dictionary Value** | Key `say` in *Contents of URL* |
+| 4 | **Speak Text** | *Dictionary Value* |
+| 5 | **Get Dictionary Value** | Key `url` in *Contents of URL* |
+| 6 | **If** | *Dictionary Value* **has any value** |
+| 7 | &nbsp;&nbsp;**Open URLs** | *Dictionary Value* |
+| 8 | **End If** | |
+
+Steps 5–8 are what let MERV act from the lock screen (next section). If you only
+want answers, stop after step 4.
+
+**2. Give it your phrase:** Settings → Accessibility → **Vocal Shortcuts** →
+Set Up → choose the **Hello Merv** Shortcut → say "Hello Merv" three times.
+
+Now say **"Hello Merv"**, wait for the dictation chime, and ask. MERV remembers
+the last few minutes, so *"and tomorrow?"* after *"what's the weather?"* works.
+Answers are kept to a sentence or two. Anything that needs a screen (panels,
+the camera, your browser) isn't available this way, but tasks, the schedule,
+memory, search and your MCP tools all are.
+
+**How it works:** the Shortcut POSTs to `/ask` on the bridge, through the same
+private Tailscale address as the app. `/ask` doesn't exist unless
+`MERV_ASK_TOKEN` is set (`npm run remote` sets it), and every request must carry
+the token. Each question runs as its own agent session, with the same tool
+policy as the app, including the `--writes` gate.
+
+> If Vocal Shortcuts doesn't respond while the phone is locked on your iOS
+> version, the same Shortcut also runs from Back Tap, Control Center or the
+> Lock Screen. If you turn Siri back on, saying "Siri, Hello Merv" runs it too.
+
+### Let MERV run your Shortcuts
+
+iOS doesn't let apps control each other, but MERV can run your **Apple
+Shortcuts**, and through them send messages, place calls, set alarms, start a
+Focus, play music or trigger HomeKit scenes. When you ask, the page on your
+iPhone opens the Shortcut by name, passing along any text (a message body, a
+time). iOS asks once whether MERV may open Shortcuts.
+
+It works with the screen off too, through the **Hello Merv** Shortcut above:
+the reply tells your Shortcut which of your Shortcuts to run, and steps 5–8 run
+it after MERV has spoken (*"Hello Merv, text Ana that dinner is at eight"* →
+"Texting Ana now." → your **Text Someone** Shortcut runs with *Ana, dinner is at
+eight*). The reply also has `shortcut` and `input` keys, if you'd rather use
+**Run Shortcut** than Open URLs.
+
+1. Make the Shortcuts you want, for example **Text Someone** (Receive *Text* input
+   → Send Message) or **Call Mom**.
+2. Tell MERV about them, so he knows what exists:
+   ```bash
+   MERV_SHORTCUTS="Call Mom; Text Someone: sends the input as a message; Goodnight: lights off and alarm on" npm run remote -- --writes
+   ```
+   This step is optional: without the list, MERV runs a Shortcut only when you
+   say its name. (The desktop app has no list; name the Shortcut when you ask.)
+3. Say *"Hello Merv, call Mom"* or *"Merv, text Ana that I'm running late"*.
+
+Running a Shortcut acts for you, so it needs `--writes`, like every other
+action (in the desktop app, **Allow actions**). Without it, MERV isn't given the tool at all. On a Mac the same
+Shortcuts run on the Mac.
+
+> **Voice on the phone.** Android Chrome listens with its built-in speech
+> recognition. On iPhone that recogniser is unreliable, so set an ElevenLabs key
+> (see below): speech is then transcribed on the computer and works on any
+> phone.
+
 ---
 
 ## How it works
@@ -292,8 +500,11 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `MERV_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `MERV_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
 | `MERV_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
-| `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface` |
+| `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface`, `phone` |
+| `MERV_ASK_TOKEN` | none (`npm run remote` makes one) | Turns on `/ask` for the screen-off Shortcut; requests must send `Authorization: Bearer <token>` |
+| `MERV_SHORTCUTS` | none | Your Apple Shortcuts, `Name` or `Name: what it does`, separated by `;`. Needs writes |
 | `MERV_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
+| `MERV_PUBLIC_HOSTS` | `.ts.net` | Extra names the interface server answers to (Vite's host check); `npm run remote -- --host` sets it |
 | `MERV_ALLOW_NO_ORIGIN` | off | Accept connections with no `Origin` header |
 | `MERV_WORKSPACE` | `~/.merv/workspace` | The agent's working directory; file tools are confined to it and the temp directory |
 | `MERV_FILE_ROOTS` | none | Extra folders the file tools and the `/file` endpoint may use |
@@ -311,7 +522,8 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | Variable | Effect |
 |---|---|
 | `VITE_BACKEND` | `bridge` (default) or `direct` |
-| `VITE_BRIDGE_URL` | Where to reach the bridge |
+| `VITE_STT` | `local` to use Whisper on this computer even where the browser has its own speech recognition |
+| `VITE_BRIDGE_URL` | Where to reach the bridge. Default: `ws://localhost:8787` on this machine, or `/bridge` on the page's own address anywhere else |
 | `VITE_TTS_ENGINE` | `system` or `kokoro` |
 | `VITE_KOKORO_VOICE` | Voice for the Kokoro engine |
 | `VITE_USE_ELEVENLABS` | Force the ElevenLabs voice on |
@@ -401,7 +613,7 @@ not forward it.
 
 `npm test` runs the bridge's tests with Node's built-in runner. They cover the
 network binding, the tool policy, the dashboard store, the MCP server allowlist
-and the WSL browser relay, which runs only under WSL. The network and allowlist tests start the
+the WSL browser relay, which runs only under WSL, the `/bridge` proxy used for remote access, the phone's `/ask` endpoint and Shortcuts, and the local speech recogniser's cleanup. The network and allowlist tests start the
 bridge on a random loopback port, and none of the tests opens an agent session.
 
 ---
@@ -414,6 +626,12 @@ The bridge's defences live in `bridge/server.mjs` and `bridge/policy.mjs`:
   `127.0.0.1` or `[::1]`, which blocks DNS rebinding.
 - The WebSocket accepts only local dev origins (add more with
   `MERV_ALLOWED_ORIGINS`).
+- Remote use (`npm run remote`) keeps all of that: the bridge stays on
+  loopback behind the interface server's `/bridge` proxy, the tailnet address
+  is added to the origin allowlist explicitly, and Tailscale `serve` (not
+  `funnel`) limits who can reach it to your own devices.
+- `/ask`, the one entry point a Shortcut can use without a browser Origin, is
+  absent unless `MERV_ASK_TOKEN` is set, and checks the token in constant time.
 - `/file`, `/img` and `/media` validate the scheme, confine to allowed roots,
   resolve the real path, and refuse private and loopback addresses (SSRF guard).
 - The tool gate (`decideTool`) is default-deny for effectful MCP tools.

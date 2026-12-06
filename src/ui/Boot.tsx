@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useStore } from '../store'
+import { QUICK_BOOT } from '../config'
 
 /**
  * The start-up sequence.
@@ -58,7 +59,9 @@ export function Boot() {
     return () => clearInterval(id)
   }, [phase])
 
-  if (phase !== 'boot') return null
+  // Quick start skips the show: ?listen is about talking at once, and
+  // ?autostart happens at login, with nobody watching.
+  if (phase !== 'boot' || QUICK_BOOT) return null
 
   const stage: Stage =
     t >= T.reactor ? 'reactor' : t >= T.suit ? 'suit' : t >= T.rings ? 'rings' : 'bar'

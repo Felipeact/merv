@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- MERV's core: the hexagonal reactor the boot sequence ends on. Full-bleed
+       background, with everything inside the central 60%, so Android can mask it
+       to any shape (the "maskable" safe zone) and nothing is clipped. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="70%">
+      <stop offset="0" stop-color="#03202a"/>
+      <stop offset="1" stop-color="#01060c"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#eafcff"/>
+      <stop offset=".35" stop-color="#00e5ff"/>
+      <stop offset="1" stop-color="#00e5ff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g fill="none" stroke="#00e5ff" stroke-linejoin="round" filter="url(#glow)">
+    <polygon points="256.0,106.0 385.9,181.0 385.9,331.0 256.0,406.0 126.1,331.0 126.1,181.0" stroke-width="12"/>
+    <polygon points="256.0,144.0 353.0,200.0 353.0,312.0 256.0,368.0 159.0,312.0 159.0,200.0" stroke-width="4" stroke-opacity=".55"/>
+    <circle cx="256" cy="256" r="72" stroke-width="3" stroke-opacity=".45" stroke-dasharray="14 10"/>
+  </g>
+  <circle cx="256" cy="256" r="58" fill="url(#core)"/>
+</svg>
