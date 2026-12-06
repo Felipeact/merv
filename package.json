@@ -14,6 +14,7 @@
     "start": "node scripts/start.mjs",
     "remote": "node scripts/remote.mjs",
     "core": "node scripts/core.mjs",
+    "vendor": "node -e \"import('./scripts/procs.mjs').then((m) => m.vendorWasm())\"",
     "desktop": "node scripts/desktop.mjs",
     "desktop:build": "node scripts/desktop.mjs --pack",
     "dev": "vite",

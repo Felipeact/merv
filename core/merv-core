@@ -41,7 +41,7 @@ update() {
   echo "Updating MERV Core ${before:0:7} -> ${after:0:7}"
   as_user git -C "$MERV_APP" merge -q --ff-only "origin/$MERV_BRANCH"
   (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error)
-  (cd "$MERV_APP" && as_user npm run -s build)
+  (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
   # The service file may have changed with the update.
   root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
   root systemctl restart merv-core

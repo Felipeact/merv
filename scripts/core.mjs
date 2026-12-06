@@ -24,7 +24,7 @@
  *   MERV_CORE_PORT        the interface's local port (default 4173)
  */
 
-import { existsSync } from 'node:fs'
+import { cpSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import process from 'node:process'
 import { askToken, phoneAddresses, tailnetName } from '../desktop/phone.mjs'
@@ -49,6 +49,16 @@ if (!existsSync('dist/index.html')) {
   console.log('The interface is not built yet; building it now.')
   const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { stdio: 'inherit' })
   if (built.status !== 0) process.exit(1)
+}
+// The face and voice models and the speech runtime are copied into public/ by
+// vendorWasm, and a build made before that copy (as the installer's first one
+// was) has none of them: face unlock, the voice check and local speech then
+// fail to load. Put any that are missing into the built interface.
+for (const dir of ['ort', 'human-models', 'mediapipe']) {
+  if (existsSync(`public/${dir}`) && !existsSync(`dist/${dir}`)) {
+    cpSync(`public/${dir}`, `dist/${dir}`, { recursive: true })
+    console.log(`Added ${dir} to the built interface.`)
+  }
 }
 
 const token = askToken()
