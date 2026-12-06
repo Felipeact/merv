@@ -1,0 +1,65 @@
+# MERV Core — MERV as an always-on server
+
+MERV Core runs MERV on a small always-on machine, such as a mini PC beside your
+router. That machine holds the one brain, the memory, the tasks and your
+Claude sign-in. Everything else connects to it over your private Tailscale
+network: the phone's Home Screen app, the screen-off "Hello Merv" Shortcut,
+and later the desktop app and wearables.
+
+```
+            MERV Core (mini PC, always on)
+                       │  Tailscale
+     ┌─────────────────┼──────────────────┐
+  Phone app      Hello Merv Shortcut    PC / wearables
+```
+
+## What you need
+
+- A mini PC (an Intel N100/N150 class machine with 8–16 GB of RAM is plenty).
+  The heavy thinking happens at Anthropic, and speech is handled on each device.
+- Ubuntu Server 24.04 LTS or Debian 12 on it, connected by cable if you can.
+- Your Claude subscription, and the Tailscale account your phone uses.
+
+## Install
+
+On the mini PC, signed in as your normal user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/felipeact/merv/claude/charming-newton-3pj09v/core/install.sh -o merv-install.sh
+bash merv-install.sh
+```
+
+It asks for your password (for `sudo`), prints a Tailscale sign-in link, and
+opens Claude Code once for you to sign in to Claude. Then it prints the
+addresses for the phone. Running it again is safe.
+
+What it sets up:
+
+| | |
+|---|---|
+| `/opt/merv/app` | MERV itself, built |
+| `/opt/merv/node` | Node.js 22, checked against nodejs.org's checksums |
+| `merv-core.service` | starts at boot with nobody signed in, restarts itself if it stops |
+| `merv-core-update.timer` | updates MERV every night around 04:00 |
+| `tailscale serve` | shares MERV on your tailnet only (never `funnel`) |
+| `/etc/merv/core.env` | settings: actions on or off, model, phone Shortcuts |
+
+## Day to day
+
+```
+merv-core info        addresses and token for the phone and the Shortcut
+merv-core status      is it running?
+merv-core logs        follow the log
+merv-core update      update now
+merv-core login       sign in to Claude again
+merv-core actions on  let MERV run your phone Shortcuts (off by default)
+```
+
+## Security
+
+- Nothing listens on the public internet. The interface and the brain are on
+  127.0.0.1; `tailscale serve` makes them reachable only by devices signed in
+  to your own Tailscale account.
+- The screen-off Shortcut needs its token (`merv-core info`).
+- MERV only answers until you run `merv-core actions on`. Then he can also act:
+  run your phone Shortcuts, and use the shell and files on the mini PC.

@@ -230,6 +230,13 @@ and all three can be changed later from **Lock settings…** in the tray.
 > share the bridge's port (8787), and the app says so if it's taken. To use MERV
 > from your phone with the app, switch on **Phone access** in its tray menu.
 
+## MERV Core: an always-on server
+
+To have one MERV that is always on, like a home server, with your phone and
+other devices as ways of talking to it, run **MERV Core** on a small mini PC.
+A single installer sets it up as a background service that starts at boot,
+restarts itself and updates every night. See **[core/README.md](core/README.md)**.
+
 ## Use it from your phone, anywhere
 
 MERV can run on your computer and be used from your phone over any connection,

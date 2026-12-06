@@ -13,6 +13,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "remote": "node scripts/remote.mjs",
+    "core": "node scripts/core.mjs",
     "desktop": "node scripts/desktop.mjs",
     "desktop:build": "node scripts/desktop.mjs --pack",
     "dev": "vite",

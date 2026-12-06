@@ -98,7 +98,8 @@ const paint = (tag, colour) => (line) =>
     .toString()
     .split('\n')
     .filter((l) => l.length)
-    .map((l) => `\x1b[${colour}m${tag}\x1b[0m ${l}`)
+    // No colour (null) for logs that go to a file or the journal.
+    .map((l) => (colour ? `\x1b[${colour}m${tag}\x1b[0m ${l}` : `${tag} ${l}`))
     .join('\n')
 
 const children = []
@@ -114,13 +115,13 @@ export function run(name, command, args, colour, env) {
   // A command that is not installed fails here rather than on 'exit', and an
   // unhandled 'error' event would crash the launcher with a stack trace.
   child.on('error', (err) => {
-    console.error(`\x1b[${colour}m${name}\x1b[0m could not start: ${err.message}`)
+    console.error(`${colour ? `\x1b[${colour}m${name}\x1b[0m` : name} could not start: ${err.message}`)
     shutdown(1)
   })
   child.on('exit', (code) => {
     // If either half dies the other is useless, so take the whole thing down
     // rather than leave a half-running app that looks alive but cannot answer.
-    console.log(`\x1b[${colour}m${name}\x1b[0m exited (${code}); stopping the rest.`)
+    console.log(`${colour ? `\x1b[${colour}m${name}\x1b[0m` : name} exited (${code}); stopping the rest.`)
     shutdown(code ?? 0)
   })
   children.push(child)
