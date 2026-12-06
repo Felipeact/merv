@@ -1,0 +1,80 @@
+# Builds the Windows installer on a real Windows machine and publishes it as
+# the "desktop-latest" release, so the app can be installed without the code:
+#   https://github.com/felipeact/merv/releases/tag/desktop-latest
+#
+# The tests run on Windows too, in their own job, so a failing test shows up
+# without holding back the installer.
+
+name: Windows desktop app
+
+on:
+  push:
+    branches: [main, claude/charming-newton-3pj09v]
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Each build gets a higher version, which is how an installed MERV knows
+      # this one is newer (desktop/updates.cjs reads latest.yml from the release).
+      - name: Number this build
+        shell: bash
+        run: npm pkg set version="0.1.${{ github.run_number }}"
+      - name: Build the installer
+        run: npm run desktop:build
+      - name: Check the bridge starts on Windows
+        shell: bash
+        run: |
+          node bridge/server.mjs > bridge.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf -H 'Host: localhost' http://127.0.0.1:8787/health; then echo; exit 0; fi
+            sleep 1
+          done
+          cat bridge.log
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MERV-Setup
+          path: |
+            release/MERV-Setup.exe
+            release/MERV-Setup.exe.blockmap
+            release/latest.yml
+          retention-days: 14
+      - name: Publish as the desktop-latest release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete desktop-latest --yes --cleanup-tag || true
+          test -f release/latest.yml
+          VERSION=$(npm pkg get version | tr -d '"')
+          gh release create desktop-latest release/MERV-Setup.exe release/MERV-Setup.exe.blockmap release/latest.yml \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "MERV for Windows $VERSION" \
+            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Download MERV-Setup.exe and run it. Once installed, MERV updates itself from here: it asks first. Windows SmartScreen warns because the app is not signed: More info, then Run anyway."
+
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test

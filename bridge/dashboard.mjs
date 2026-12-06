@@ -141,6 +141,7 @@ export const noteBrain = (state, model) => {
     feed({ kind: 'error', title: 'Agent session failed', sub: 'Check the bridge terminal', source: 'System', key: 'brain-error', quietMs: 60_000 })
   }
   activity.brain = state
+  providersCache.at = 0 // the Claude rows follow the brain's state
   if (model) activity.model = model
   bump()
 }
@@ -316,7 +317,17 @@ async function providers(mcpServers = {}) {
   const link = (ok, yes = 'Connected', no = 'Not Linked') => ({ ok, status: ok ? yes : no })
   const ollama = await ollamaStatus()
   const list = [
-    { id: 'claude', name: 'Claude', ...link(has('ANTHROPIC_API_KEY'), 'API Key Set') },
+    // MERV's own brain. It runs on the Claude Code login (a Claude subscription)
+    // unless an API key is set, so either one counts as linked.
+    {
+      id: 'claude',
+      name: 'Claude',
+      ...(has('ANTHROPIC_API_KEY')
+        ? link(true, 'API Key Set')
+        : activity.brain === 'ready'
+          ? link(true, 'Subscription')
+          : { ok: false, status: activity.brain === 'error' ? 'Login Needed' : 'Standby' }),
+    },
     { id: 'openai', name: 'OpenAI', ...link(has('OPENAI_API_KEY'), 'API Key Set') },
     { id: 'gemini', name: 'Gemini', ...link(has('GEMINI_API_KEY', 'GOOGLE_API_KEY'), 'API Key Set') },
     { id: 'groq', name: 'Groq', ...link(has('GROQ_API_KEY'), 'API Key Set') },

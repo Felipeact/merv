@@ -4,6 +4,7 @@ import { getMic } from './audio'
 import { speakingNow, speakingSince } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
+import { fromOwner, warmVoiceGate } from './voicegate'
 
 /**
  * The voice loop.
@@ -79,7 +80,7 @@ const WAKE_DEBOUNCE = 1500
  * indication why. Better a rare false wake than a name that does not answer.
  */
 const WAKE =
-  /\b(?:hey|hi|hello|hallo|ok|okay|yo)?\s*(?:merv|merve|murv|mirv|merf|murf|murph|merv's|mervs)\b(?!'s)/i
+  /\b(?:hey|hi|hello|hallo|ok|okay|yo)?\s*(?:merv|merve|murv|mirv|merf|murf|murph|marv|merb|mervin|merv's|mervs)\b(?!'s)/i
 
 /** Everything after the wake phrase, which is usually the actual command. */
 function afterWake(text: string): string {
@@ -406,14 +407,17 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
   if (engine === 'local') {
     void whisper.load().then((model) => {
       if (!model) {
+        // No key is needed for this; the usual cause is the one-time model
+        // download not getting through. Say that, not "add a key".
         h.onError(
-          'Speech recognition could not load on this computer' +
+          'MERV could not load its speech recogniser' +
             (whisper.lastError ? ` (${whisper.lastError.slice(0, 80)})` : '') +
-            '. Add an ElevenLabs key, or use Chrome.',
+            '. It downloads once, about 80 MB: check the internet connection, then quit and reopen MERV.',
         )
       }
     })
   }
+  warmVoiceGate()
   return startSegmentVoice(h, engine === 'local' ? transcribeLocally : transcribeWithScribe)
 }
 
@@ -510,6 +514,13 @@ async function startSegmentVoice(
     const mode = h.mode()
     if (mode === 'deaf') return
     const t0 = performance.now()
+    // Whose voice (src/lib/voicegate.ts). Mid-conversation, worked out beside
+    // the transcription so it costs nothing unless it is the slower of the
+    // two. While waiting for his name it is NOT started here: most of what the
+    // microphone hears then is not his name, and checking every bit of it ran
+    // two models side by side on the same processor, slowing recognition and
+    // backing up the queue. Then it runs only once his name is heard.
+    let owner = mode === 'wake' ? null : fromOwner(blob)
     try {
       let text: string
       try {
@@ -535,6 +546,19 @@ async function startSegmentVoice(
       // threshold stops most of it at the door; this catches the rest.
       if (isEcho(said, speakingNow())) {
         drop('echo of his own voice')
+        return
+      }
+
+      if (mode === 'wake' && !WAKE.test(said)) {
+        drop(`heard "${said.slice(-40)}" — not his name`)
+        return
+      }
+
+      // Someone else in the room, a TV, a call on speaker.
+      owner ??= fromOwner(blob)
+      const verdict = await owner
+      if (!verdict.ok) {
+        drop(`another voice (${verdict.score?.toFixed(2)}): "${said.slice(-40)}"`)
         return
       }
 
@@ -574,6 +598,13 @@ async function startSegmentVoice(
     draining = true
     try {
       while (pendingAudio.length) {
+        // Waiting for his name in a noisy room, the queue can fill faster
+        // than it drains, and "Hey Merv" then waits behind half a minute of
+        // TV. Only the newest two can hold his name in time to matter.
+        if (h.mode() === 'wake' && pendingAudio.length > 2) {
+          const stale = pendingAudio.splice(0, pendingAudio.length - 2).length
+          drop(`skipped ${stale} older bit${stale > 1 ? 's' : ''} of background sound`)
+        }
         await transcribe(pendingAudio.shift()!)
       }
     } finally {

@@ -144,6 +144,12 @@ export function decideTool(name, allowWrites = false) {
     // task by voice is not held back behind allowWrites.
     if (server === 'merv_dash') return true
 
+    // MERV's own updates (bridge/app.mjs). Not behind allowWrites: installing
+    // is asked for by name and agreed to out loud, it can only install the
+    // published release the app is set up for, and holding it back would
+    // leave MERV unable to update by voice in the default mode.
+    if (server === 'merv_app') return true
+
     // The browser server gates itself, at construction: chromeServer() only
     // builds the acting tools — click, type, form input, close tab — when
     // allowWrites is set, so anything that reaches here at all is something

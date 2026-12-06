@@ -4,6 +4,9 @@ import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
+import { LockScreen } from './ui/LockScreen'
+import { useLockGate } from './ui/useLockGate'
+import { desktop } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
@@ -11,14 +14,14 @@ import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
-import { createSpeaker, cycleVoice, currentVoiceName } from './lib/tts'
+import { createSpeaker, cycleVoice, currentVoiceName, unlockSpeech } from './lib/tts'
 import * as sfx from './lib/sfx'
 import * as music from './lib/music'
 import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { AUTOSTART, QUICK_BOOT, QUICK_LISTEN, TTS_ENGINE } from './config'
+import { AUTOSTART, IS_DESKTOP_APP, QUICK_BOOT, QUICK_LISTEN, QUIET_START, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -88,6 +91,11 @@ export default function App() {
    * the phase, the speaker, or the busy state on its way to the floor.
    */
   const turn = useRef(0)
+  // The lock (bridge/lock.mjs): nothing starts until the person is let in.
+  const lock = useLockGate()
+  // Set when MERV has just asked whether to install an update, so the reply
+  // ("yes", "not now") reaches the brain with what it answers.
+  const updateNote = useRef<string | null>(null)
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -153,7 +161,9 @@ export default function App() {
     let filled = false
 
     try {
-      const { text } = await ask(said, history.current, {
+      const note = updateNote.current
+      updateNote.current = null
+      const { text } = await ask(note ? `${note}\n\n${said}` : said, history.current, {
         onText: (delta) => {
           if (stale()) return
           if (!started) {
@@ -329,6 +339,9 @@ export default function App() {
     // only moves after the first await — so without this a double press boots
     // twice, arming two voice loops and two download polls.
     if (booting.current) return
+    // Nothing starts him while the lock screen is up, setup included: a clap
+    // (or the voice line you are recording) must not boot him behind it.
+    if (!lock.isOpen()) return
     booting.current = true
 
     try {
@@ -358,6 +371,9 @@ export default function App() {
   const ignite = async () => {
     const s = store.getState()
 
+    // First, before any await: iOS only lets speech start inside the tap.
+    unlockSpeech()
+
     // Must happen inside the click handler — browsers won't start an
     // AudioContext or speech synthesis without a user gesture.
     await sfx.unlockAudio()
@@ -367,7 +383,7 @@ export default function App() {
     music.enable()
     if (!QUICK_BOOT) music.playBoot()
     // No ambient bed from a window that opened itself at login.
-    if (!AUTOSTART) music.startAmbient()
+    if (!QUIET_START) music.startAmbient()
 
     s.setPhase('boot')
 
@@ -451,6 +467,14 @@ export default function App() {
           break
         case 'reset':
           s.resetUi()
+          break
+        case 'yield':
+          // The same question was just asked on the phone, which answers it
+          // (bridge/server.mjs, "The phone wins"). Drop ours without a word.
+          if (s.phase !== 'offline' && s.phase !== 'boot' && s.phase !== 'dormant') {
+            interrupt()
+            goDormant()
+          }
           break
         case 'screen':
           s.clearScreen(a.what ?? 'all')
@@ -583,6 +607,61 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // -- updates (desktop app) -----------------------------------------------
+
+  /**
+   * A newer MERV is out (desktop/updates.cjs). He asks, out loud, once, and
+   * only when you are around: straight away if you talked to him in the last
+   * few minutes, otherwise when your next conversation ends. Nothing installs
+   * unless you say yes; the brain does that with install_update.
+   */
+  useEffect(() => {
+    if (!desktop) return
+    const RECENT_MS = 5 * 60_000
+    let waiting: string | null = null
+    let lastBusy = 0
+    let pending: ReturnType<typeof setTimeout> | null = null
+
+    const offer = () => {
+      if (!waiting || !lock.isOpen()) return
+      if (store.getState().phase !== 'dormant' || Date.now() - lastBusy > RECENT_MS) return
+      const version = waiting
+      waiting = null
+      desktop?.updateOffered(version)
+      store.getState().setPhase('waking')
+      const spk = createSpeaker()
+      speaker.current = spk
+      spk.say(`A new version of MERV is ready, ${version}. Shall I install it now? I'll be gone for about a minute while I restart.`)
+      void spk.end()
+      listen(AWAIT_SPEECH_MS)
+      updateNote.current =
+        `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
+        'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
+        'and that they can ask you about updates any time.]'
+    }
+
+    const unsub = store.subscribe((s, prev) => {
+      if (s.phase === prev.phase) return
+      if (s.phase !== 'dormant' && s.phase !== 'offline' && s.phase !== 'boot') lastBusy = Date.now()
+      if (s.phase === 'dormant') {
+        // The question went unanswered; a later "yes" is not about it.
+        updateNote.current = null
+        if (pending) clearTimeout(pending)
+        pending = setTimeout(offer, 1500)
+      }
+    })
+    desktop.onUpdateOffer(({ version }) => {
+      if (!version) return
+      waiting = version
+      offer()
+    })
+    return () => {
+      unsub()
+      if (pending) clearTimeout(pending)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // -- clap to start --------------------------------------------------------
 
   /**
@@ -598,7 +677,9 @@ export default function App() {
    * about a feature nobody asked for would be worse than quietly doing without.
    */
   useEffect(() => {
-    if (phase !== 'offline') return
+    // Not while the lock screen is up: it needs the microphone for voice
+    // setup, and a sound there must not start him.
+    if (phase !== 'offline' || lock.gate.mode !== 'open') return
     let live: { stop: () => void } | null = null
     let gone = false
     void listenForClap(() => {
@@ -612,7 +693,7 @@ export default function App() {
       live?.stop()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase])
+  }, [phase, lock.gate.mode])
 
   // -- level pump + keys ----------------------------------------------------
 
@@ -633,6 +714,7 @@ export default function App() {
     pump()
 
     const onKey = (e: KeyboardEvent) => {
+      if (!lock.isOpen()) return
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if ((e.target as HTMLElement)?.isContentEditable) return
@@ -748,9 +830,24 @@ export default function App() {
     window.addEventListener('keydown', onKey)
 
     // The desktop app powers him on at launch (see AUTOSTART in config.ts).
-    if (AUTOSTART) void powerOn()
+    // At login the bridge or the audio device can still be coming up, so a
+    // failed start is retried a few times rather than leaving the INITIALISE
+    // button for someone who expected MERV to simply be on.
+    let autoTimer: ReturnType<typeof setTimeout> | undefined
+    if (AUTOSTART) {
+      let tries = 0
+      const attempt = async () => {
+        await powerOn()
+        if (store.getState().phase === 'offline' && ++tries < 5) {
+          autoTimer = setTimeout(() => void attempt(), 3000)
+        }
+      }
+      // Not before the lock screen has let the person in.
+      void lock.whenOpen.then(attempt)
+    }
 
     return () => {
+      clearTimeout(autoTimer)
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
       clearIdle()
@@ -777,14 +874,24 @@ export default function App() {
         <>
           <Dashboard />
           <Hud embedded />
-          {/* The core view has the full reactor; the dashboard (what a phone
-              shows) gets the orb so waking up is visible at arm's length. */}
-          <Orb />
+          {/* The core view has the full reactor; the dashboard on a phone gets
+              the orb so waking up is visible at arm's length. Not in the
+              desktop app, where it read as clutter over the interface. */}
+          {!IS_DESKTOP_APP && <Orb />}
         </>
       )}
       <Boot />
       <Diagnostics />
       <Ignition onStart={() => void powerOn()} />
+      {(lock.gate.mode === 'unlock' || lock.gate.mode === 'setup' || lock.gate.mode === 'manage') &&
+        lock.gate.status && (
+          <LockScreen
+            mode={lock.gate.mode}
+            status={lock.gate.status}
+            onOpen={lock.open}
+            onClose={() => lock.open()}
+          />
+        )}
     </>
   )
 }

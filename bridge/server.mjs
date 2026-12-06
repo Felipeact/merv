@@ -22,6 +22,8 @@ import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
 import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
+import { VOICE_OWNER, makeLock } from './lock.mjs'
+import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -203,7 +205,7 @@ const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
  * matters more than pace; drop back to 'low' when filming and every second of
  * dead air shows.
  */
-const EFFORT = process.env.MERV_EFFORT ?? 'high'
+const EFFORT = process.env.MERV_EFFORT ?? 'medium'
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
@@ -745,6 +747,97 @@ function pageBase(asked) {
 // One HTTP server for both the speech proxy and the WebSocket upgrade.
 const http = await import('node:http')
 
+// The lock (bridge/lock.mjs). Off until a code is set; the desktop app asks
+// for one on first start.
+const LOCK_IDLE_MIN = Number(process.env.MERV_LOCK_IDLE_MIN) || 10
+// The desktop app's message channel, when it started us (desktop/main.cjs).
+const DESKTOP = desktopLink()
+const lock = makeLock({ file: join(MERV_HOME, 'lock.json'), idleMs: LOCK_IDLE_MIN * 60_000 })
+
+/**
+ * The phone, which the lock does not cover: a page from the tailnet address
+ * (its https origin is named in MERV_ALLOWED_ORIGINS), or a request that came
+ * through our own phone proxy, which marks what it forwards for the tailnet
+ * name (desktop/main.cjs, vite.config.ts). Everything else is this computer.
+ */
+function fromPhone(req) {
+  const origin = req.headers.origin
+  if (origin && origin.startsWith('https://') && EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
+  return req.headers['x-merv-remote'] === '1'
+}
+
+/** Routes that stay open while locked. /ask has its own token. */
+const OPEN_WHILE_LOCKED = /^\/(health|lock(\/.*)?|ask)(\?|$)/
+
+async function readJson(req, max = 64 * 1024) {
+  let text = ''
+  for await (const chunk of req) {
+    text += chunk
+    if (text.length > max) throw new Error('too large')
+  }
+  return text ? JSON.parse(text) : {}
+}
+
+/** GET /lock, POST /lock/{unlock,setup,enroll,forget,now,touch,voice-check,prefs}. */
+async function handleLock(req, res, cors) {
+  const path = (req.url ?? '').split('?')[0]
+  const json = (code, body) => {
+    res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify(body))
+  }
+  if (fromPhone(req)) return json(404, { error: 'The lock is for this computer only.' })
+  if (path === '/lock' && req.method === 'GET') return json(200, lock.status())
+  if (req.method !== 'POST') return json(405, { error: 'POST' })
+  // A form on another site can POST here without the page's Origin check
+  // seeing anything wrong only if it sends none, so a POST must name ours.
+  if (!req.headers.origin) return json(403, { error: 'Origin required' })
+  let body
+  try {
+    body = await readJson(req)
+  } catch {
+    return json(400, { error: 'Bad request' })
+  }
+  let out
+  switch (path) {
+    case '/lock/unlock':
+      out =
+        body.kind === 'code'
+          ? lock.unlockWithCode(body.code)
+          : lock.unlockWith(body.kind, body.sample)
+      if (out.ok) console.log(`[merv] unlocked with ${body.kind}`)
+      else if (body.kind === 'code') console.warn('[merv] wrong unlock code')
+      break
+    case '/lock/setup':
+      out = lock.setCode(body.current, body.code)
+      break
+    case '/lock/enroll':
+      out = lock.enroll(body.kind, body.sample, { replace: Boolean(body.replace) })
+      break
+    case '/lock/forget':
+      out = lock.forget(body.kind)
+      break
+    case '/lock/now':
+      lock.lockNow('asked')
+      out = { ok: true }
+      break
+    case '/lock/touch':
+      lock.touch()
+      out = { ok: true }
+      break
+    case '/lock/voice-check': {
+      const score = lock.voiceScore(body.sample)
+      out = score === null ? { ok: false, error: 'No voice to compare with.' } : { ok: true, score, owner: score >= VOICE_OWNER }
+      break
+    }
+    case '/lock/prefs':
+      out = lock.setPrefs(body)
+      break
+    default:
+      return json(404, { error: 'Not found' })
+  }
+  return json(out.ok ? 200 : 400, { ...out, status: lock.status() })
+}
+
 const handleRequest = async (req, res) => {
   if (!hostAllowed(req.headers.host)) {
     console.warn(`[merv] refused http request for host ${req.headers.host ?? '(none)'}`)
@@ -762,6 +855,14 @@ const handleRequest = async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, cors)
     return res.end()
+  }
+
+  if (req.url === '/lock' || req.url?.startsWith('/lock/') || req.url?.startsWith('/lock?')) {
+    return handleLock(req, res, cors)
+  }
+  if (!OPEN_WHILE_LOCKED.test(req.url ?? '') && !fromPhone(req) && lock.isLocked()) {
+    res.writeHead(423, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    return res.end(JSON.stringify({ locked: true }))
   }
 
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
@@ -830,6 +931,7 @@ const handleRequest = async (req, res) => {
     const question = questionFrom(body, req.headers['content-type'])
     if (!question) return reply(400, 'I did not catch a question.')
     console.log('[merv] question from the phone')
+    phoneAsked()
     const send = (answer) => {
       if (!json) return reply(200, answer.say || 'Done.')
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -1172,6 +1274,7 @@ const wss = new WebSocketServer({
       )
       return done(false, 403, 'Forbidden')
     }
+    if (!fromPhone(req) && lock.isLocked()) return done(false, 423, 'Locked')
     done(true)
   },
 })
@@ -1235,6 +1338,19 @@ console.log(
  * What to tell the browser when a turn ends badly. Plain sentences, because
  * whatever reaches the client is liable to be spoken.
  */
+/**
+ * MERV runs on the computer's Claude Code login: a Claude subscription, no API
+ * key. When that login is missing or expired the agent's errors talk about API
+ * keys and /login, which sends people looking for an Anthropic key they do not
+ * need. This is what to tell them instead.
+ */
+const SIGN_IN_HELP =
+  'MERV is not signed in to Claude. On this computer, open a terminal ' +
+  '(PowerShell on Windows), run claude, sign in with your Claude account, then ' +
+  'quit and reopen MERV. No API key is needed.'
+const needsSignIn = (text) =>
+  /invalid api key|please run \/login|not logged in|authentication|oauth token|credentials/i.test(String(text ?? ''))
+
 const RESULT_FAILURES = {
   error_during_execution: 'The turn failed part way through.',
   error_max_turns: 'The turn ran too long and was stopped.',
@@ -1396,7 +1512,57 @@ function baseOptions() {
   }
 }
 
-wss.on('connection', (socket) => {
+// Sockets from this computer's pages, closed when MERV locks (idle or asked),
+// so a brain that was open stops answering the moment the lock screen shows.
+const localSockets = new Set()
+lock.onLock((why) => {
+  console.log(`[merv] locked (${why})`)
+  for (const s of localSockets) s.close(4001, 'locked')
+})
+// Idle relock happens on the next check; make sure there is one.
+setInterval(() => lock.isLocked(), 15_000).unref()
+
+/**
+ * The phone wins.
+ *
+ * The computer listens for his name all the time, so asking on the phone in
+ * the same room is heard twice, and the computer often answers first. A
+ * question from the phone (its page, or the screen-off Shortcut) within a few
+ * seconds of one from this computer is the same question: the computer's page
+ * is told to drop its turn (src/App.tsx, ui op 'yield'), in either order.
+ */
+const YIELD_MS = 10_000
+let phoneAskedAt = 0
+const localAskedAt = new Map()
+const yieldTo = (socket) => {
+  try {
+    socket.send(JSON.stringify({ type: 'ui', op: 'yield', args: {} }))
+  } catch {
+    /* closing */
+  }
+}
+function phoneAsked() {
+  phoneAskedAt = Date.now()
+  for (const [socket, at] of localAskedAt) {
+    if (phoneAskedAt - at < YIELD_MS) yieldTo(socket)
+  }
+}
+function localAsked(socket) {
+  localAskedAt.set(socket, Date.now())
+  if (Date.now() - phoneAskedAt < YIELD_MS) yieldTo(socket)
+}
+
+wss.on('connection', (socket, req) => {
+  const isPhone = fromPhone(req)
+  if (!isPhone) {
+    localSockets.add(socket)
+    socket.on('close', () => {
+      localSockets.delete(socket)
+      localAskedAt.delete(socket)
+    })
+    // Talking to MERV is activity; the idle lock counts from the last of it.
+    socket.on('message', () => lock.touch())
+  }
   noteSession(1)
   console.log('[merv] client connected')
 
@@ -1603,6 +1769,8 @@ wss.on('connection', (socket) => {
         // The command centre's own store — tasks, schedule, memory. Local
         // JSON files under MERV_HOME, nothing outward-facing.
         merv_dash: dashServer(),
+        // MERV's own updates, only when the desktop app started the bridge.
+        ...(DESKTOP ? { merv_app: appServer(DESKTOP) } : {}),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
@@ -1687,7 +1855,13 @@ wss.on('connection', (socket) => {
             // empty text is indistinguishable from a turn that simply had
             // nothing to say — the HUD stops spinning and MERV stands there
             // silent. Say what happened instead.
-            if (msg.subtype === 'success') {
+            if (msg.subtype === 'success' && msg.is_error && needsSignIn(msg.result)) {
+              // Claude Code answers a missing login with a "turn" whose text is
+              // the error ("Invalid API key · Please run /login"). Read aloud,
+              // that is meaningless; say what to do instead.
+              noteBrain('error')
+              sendTurn({ type: 'error', message: SIGN_IN_HELP })
+            } else if (msg.subtype === 'success') {
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',
@@ -1738,7 +1912,8 @@ wss.on('connection', (socket) => {
     } catch (err) {
       console.error('[merv] session error:', err)
       noteBrain('error')
-      send({ type: 'error', message: String(err?.message ?? err) })
+      const text = String(err?.message ?? err)
+      send({ type: 'error', message: needsSignIn(text) ? SIGN_IN_HELP : text })
       // The stream is finished either way — nothing will ever be read from it
       // again. Leaving the socket open would leave the client believing it has
       // a working bridge, and every later question would hang for ever waiting
@@ -1759,6 +1934,8 @@ wss.on('connection', (socket) => {
     }
 
     if (msg.type === 'ask' && typeof msg.text === 'string') {
+      if (isPhone) phoneAsked()
+      else localAsked(socket)
       /**
        * Queued behind any interrupt that is still settling.
        *

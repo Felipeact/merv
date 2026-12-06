@@ -30,7 +30,9 @@ const {
   Tray,
   dialog,
   globalShortcut,
+  ipcMain,
   nativeImage,
+  powerSaveBlocker,
   session,
   shell,
   systemPreferences,
@@ -41,6 +43,7 @@ const http = require('node:http')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
+const { makeUpdates } = require('./updates.cjs')
 
 const ROOT = app.getAppPath()
 const DIST = path.join(ROOT, 'dist')
@@ -58,7 +61,7 @@ if (!app.requestSingleInstanceLock()) {
 /* ------------------------------------------------------------- settings */
 
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
-const DEFAULTS = { writes: false, startAtLogin: false, phone: false }
+const DEFAULTS = { writes: false, startAtLogin: false, phone: false, quick: false, lockWindows: false, updateOffered: null }
 
 function readSettings() {
   try {
@@ -103,6 +106,96 @@ function adoptShellPath() {
 const LOG_DIR = path.join(app.getPath('userData'), 'logs')
 fs.mkdirSync(LOG_DIR, { recursive: true })
 const bridgeLog = fs.createWriteStream(path.join(LOG_DIR, 'bridge.log'), { flags: 'a' })
+
+/* ------------------------------------------------------------- updates */
+
+/** Offer a version out loud at most once a day; the tray always has it. */
+const OFFER_AGAIN_MS = 24 * 60 * 60_000
+let pageTakesOffers = false
+let lastStatus = null
+
+const updates = makeUpdates({
+  log: (line) => bridgeLog.write(`${line}\n`),
+  onChange(state) {
+    refreshTray()
+    if (state.status === 'available' && lastStatus !== 'available') offerUpdate()
+    lastStatus = state.status
+  },
+})
+
+/** Hand the page a version to offer, unless it was offered today. */
+function offerUpdate() {
+  const { status, latest, current } = updates.state
+  if (status !== 'available' || !latest || !pageTakesOffers || !win) return
+  const last = settings.updateOffered
+  if (last?.version === latest && Date.now() - last.at < OFFER_AGAIN_MS) return
+  win.webContents.send('update:offer', { version: latest, current })
+}
+
+/** Only MERV's own page may talk to this (desktop/preload.cjs). */
+const fromOurPage = (event) => Boolean(origin) && String(event.senderFrame?.url ?? '').startsWith(origin)
+
+ipcMain.on('update:ready', (event) => {
+  if (!fromOurPage(event)) return
+  pageTakesOffers = true
+  offerUpdate()
+})
+ipcMain.on('update:offered', (event, version) => {
+  if (!fromOurPage(event) || typeof version !== 'string') return
+  saveSettings({ updateOffered: { version, at: Date.now() } })
+})
+
+/** Asked by the brain (bridge/app.mjs), over the bridge's IPC channel. */
+async function onBridgeMessage(child, msg) {
+  if (!msg || typeof msg !== 'object' || typeof msg.id !== 'string') return
+  let result
+  if (msg.type === 'update:check') result = await updates.check()
+  else if (msg.type === 'update:install') result = await updates.install({ beforeRestart: () => (quitting = true) })
+  else return
+  if (child.connected) child.send({ type: 'reply', id: msg.id, result })
+}
+
+async function checkFromTray() {
+  const s = await updates.check()
+  if (s.status === 'available') {
+    const { response } = await dialog.showMessageBox({
+      type: 'info',
+      buttons: ['Install and restart', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+      message: `MERV ${s.latest} is available`,
+      detail: `You have ${s.current}. It downloads, installs and restarts MERV on its own; it takes about a minute.`,
+    })
+    if (response === 0) void installFromTray()
+  } else if (s.status === 'current') {
+    void dialog.showMessageBox({ type: 'info', message: 'MERV is up to date', detail: `Version ${s.current}.` })
+  } else if (s.status === 'error') {
+    void dialog.showMessageBox({ type: 'warning', message: 'Could not check for updates', detail: s.error })
+  }
+}
+
+async function installFromTray() {
+  const r = await updates.install({ beforeRestart: () => (quitting = true), delayMs: 500 })
+  if (!r.ok) void dialog.showMessageBox({ type: 'warning', message: 'MERV could not update', detail: r.error })
+}
+
+function updateMenuItem() {
+  const s = updates.state
+  switch (s.status) {
+    case 'unsupported':
+      return { label: `Version ${s.current}`, enabled: false }
+    case 'checking':
+      return { label: 'Checking for updates…', enabled: false }
+    case 'available':
+      return { label: `Install update ${s.latest} and restart`, click: () => void installFromTray() }
+    case 'downloading':
+      return { label: `Downloading update… ${s.progress}%`, enabled: false }
+    case 'installing':
+      return { label: 'Restarting to update…', enabled: false }
+    default:
+      return { label: 'Check for updates', click: () => void checkFromTray() }
+  }
+}
 
 /* ------------------------------------------------------------- interface server */
 
@@ -226,7 +319,19 @@ function toBridgePath(url = '/') {
 /** Headers for the bridge: everything as sent, except Host, which it checks. */
 function forwardHeaders(req) {
   const headers = { ...req.headers, host: `127.0.0.1:${BRIDGE_PORT}` }
+  // The lock covers this computer, not the phone. What arrives here under the
+  // tailnet name is the phone, and the bridge is told so; nobody else may say it.
+  delete headers['x-merv-remote']
+  if (!isLoopbackName(req.headers.host)) headers['x-merv-remote'] = '1'
   return headers
+}
+
+function isLoopbackName(host) {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(`http://${host}`).hostname)
+  } catch {
+    return false
+  }
 }
 
 function proxyHttp(req, res, path) {
@@ -274,6 +379,11 @@ function startBridge(origin) {
         ...process.env,
         // This binary, run as plain Node.
         ELECTRON_RUN_AS_NODE: '1',
+        // "Quick answers" in the tray: a faster model thinking less, for when
+        // pace matters more than depth. Your own MERV_MODEL/MERV_EFFORT win.
+        ...(settings.quick
+          ? { MERV_MODEL: process.env.MERV_MODEL ?? 'sonnet', MERV_EFFORT: process.env.MERV_EFFORT ?? 'low' }
+          : {}),
         // The page is served on our own port; name it rather than relying on
         // the bridge's built-in range, so a changed range can't break this.
         MERV_ALLOWED_ORIGINS: [process.env.MERV_ALLOWED_ORIGINS, origin, phone?.addresses.origin]
@@ -283,9 +393,11 @@ function startBridge(origin) {
         // is on (bridge/ask.mjs).
         ...(phone ? { MERV_ASK_TOKEN: phone.token } : {}),
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // The fourth is a message channel: the brain asks the app about updates.
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     bridge = child
+    child.on('message', (msg) => void onBridgeMessage(child, msg))
     let settled = false
     let tail = ''
     const onData = (d) => {
@@ -361,6 +473,7 @@ function createWindow(hidden) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(ROOT, 'desktop', 'preload.cjs'),
       // The one rule lifted for MERV's own page: audio without a click, so he
       // can power up at login.
       autoplayPolicy: 'no-user-gesture-required',
@@ -395,7 +508,27 @@ function createWindow(hidden) {
     return { action: 'deny' }
   })
 
-  void win.loadURL(`${origin}/?autostart`)
+  // The page draws MERV's 3D core; it stops while nobody can see it.
+  const shown = (on) => () => win?.webContents.send('window:shown', on)
+  win.on('hide', shown(false))
+  win.on('minimize', shown(false))
+  win.on('show', shown(true))
+  win.on('restore', shown(true))
+  win.webContents.on('did-finish-load', () => win?.webContents.send('window:shown', win.isVisible() && !win.isMinimized()))
+
+  // A reload (the lock does one) starts a new page, which says when it listens.
+  win.webContents.on('did-start-loading', () => (pageTakesOffers = false))
+
+  // Opened by you: the full start-up show. Started hidden at login: quiet, so
+  // nothing plays from a window nobody opened.
+  void win.loadURL(`${origin}/?autostart${hidden ? '&quiet' : ''}`)
+}
+
+/** Hand the page one of its lock events (src/ui/useLockGate.ts). */
+function pageEvent(name, bringForward) {
+  if (!win) return
+  if (bringForward) show()
+  void win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(name)}))`)
 }
 
 function show() {
@@ -483,6 +616,42 @@ let phone = null
 let serving = null
 let servePort = 0
 
+/* ------------------------------------------------------------- always on */
+
+/**
+ * While the phone can reach MERV, the computer must not fall asleep under it.
+ * This holds off idle sleep only: the screen still turns off, and closing a
+ * laptop's lid or choosing Sleep still sleeps (the setup guide covers the
+ * lid). Released the moment phone access goes off.
+ */
+let awakeBlock = null
+function keepAwakeForPhone() {
+  const want = Boolean(phone)
+  if (want && awakeBlock === null) {
+    awakeBlock = powerSaveBlocker.start('prevent-app-suspension')
+    bridgeLog.write('[desktop] keeping the computer awake for phone access\n')
+  } else if (!want && awakeBlock !== null) {
+    powerSaveBlocker.stop(awakeBlock)
+    awakeBlock = null
+  }
+}
+
+/**
+ * For a computer that signs itself in after a restart (so MERV is back for
+ * the phone without anyone at the keyboard): lock Windows as soon as MERV has
+ * started at sign-in, so the desktop isn't left open to whoever walks past.
+ * MERV keeps running and listening behind the Windows lock screen.
+ */
+function lockWindowsIfAsked() {
+  if (process.platform !== 'win32' || !settings.lockWindows || !openedHidden()) return
+  setTimeout(() => {
+    bridgeLog.write('[desktop] locking Windows after sign-in, as set in the tray\n')
+    const child = spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { stdio: 'ignore', detached: true })
+    child.on('error', (err) => bridgeLog.write(`[desktop] could not lock Windows: ${err.message}\n`))
+    child.unref()
+  }, 8000)
+}
+
 async function phoneModule() {
   return import(require('node:url').pathToFileURL(path.join(__dirname, 'phone.mjs')).href)
 }
@@ -522,6 +691,7 @@ async function setPhoneAccess(on, { quiet = false } = {}) {
   stopBridge()
   await startBridge(origin)
   win?.webContents.reload()
+  keepAwakeForPhone()
   refreshTray()
   if (on && phone && !quiet) void showPhoneSetup()
 }
@@ -612,6 +782,9 @@ function refreshTray() {
         { label: 'Open MERV', click: show },
         { label: `Talk to MERV  (${HOTKEY_LABEL})`, click: talk },
         { type: 'separator' },
+        { label: 'Lock now', click: () => pageEvent('merv:lock-now', false) },
+        { label: 'Lock settings…', click: () => pageEvent('merv:lock-settings', true) },
+        { type: 'separator' },
         {
           label: 'Allow actions (send, click, run Shortcuts)',
           type: 'checkbox',
@@ -624,11 +797,36 @@ function refreshTray() {
           },
         },
         {
+          label: 'Quick answers (faster, less thorough)',
+          type: 'checkbox',
+          checked: settings.quick,
+          click: async (item) => {
+            saveSettings({ quick: item.checked })
+            stopBridge()
+            await startBridge(origin)
+            win?.webContents.reload()
+          },
+        },
+        {
           label: 'Start with this computer',
           type: 'checkbox',
           checked: settings.startAtLogin,
-          click: (item) => setStartAtLogin(item.checked),
+          click: (item) => {
+            setStartAtLogin(item.checked)
+            refreshTray()
+          },
         },
+        ...(process.platform === 'win32'
+          ? [
+              {
+                label: 'Lock Windows after it starts',
+                type: 'checkbox',
+                checked: settings.lockWindows,
+                enabled: settings.startAtLogin,
+                click: (item) => saveSettings({ lockWindows: item.checked }),
+              },
+            ]
+          : []),
         { type: 'separator' },
         {
           label: 'Phone access (Tailscale)',
@@ -638,6 +836,7 @@ function refreshTray() {
         },
         { label: 'Phone setup…', enabled: Boolean(phone), click: () => void showPhoneSetup() },
         { type: 'separator' },
+        updateMenuItem(),
         { label: 'Open logs folder', click: () => void shell.openPath(LOG_DIR) },
         { label: 'Quit MERV', click: () => app.quit() },
       ]),
@@ -694,12 +893,15 @@ app.whenReady().then(async () => {
       phone = { bin: found.bin, name: found.name, token: askToken(), addresses: phoneAddresses(found.name) }
       publicName = found.name.toLowerCase()
       startServe()
+      keepAwakeForPhone()
     }
   }
 
   await startBridge(origin)
   createWindow(openedHidden())
   buildTray()
+  updates.start()
+  lockWindowsIfAsked()
 
   if (!globalShortcut.register(HOTKEY, talk)) {
     bridgeLog.write(`\n[desktop] could not register ${HOTKEY}; another app holds it\n`)

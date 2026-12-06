@@ -39,6 +39,9 @@ export async function load(): Promise<Asr | null> {
   if (loading) return loading
 
   loading = (async () => {
+    // Imported here, not at the top, so the tests can load this file in Node.
+    const { loadRuntimeLocally } = await import('./onnx')
+    await loadRuntimeLocally()
     const { pipeline } = await import('@huggingface/transformers')
     const progress_callback = (p: unknown) => {
       const pct = (p as { progress?: number })?.progress
@@ -88,7 +91,7 @@ export function cleanTranscript(text: string): string {
 }
 
 /** Decode a recorded clip (webm/opus, mp4/aac) to 16 kHz mono samples. */
-async function toSamples(blob: Blob): Promise<Float32Array> {
+export async function toSamples(blob: Blob): Promise<Float32Array> {
   const bytes = await blob.arrayBuffer()
   // decodeAudioData resamples to the context's own rate, so asking for a 16 kHz
   // context does the resampling Whisper needs in one step.

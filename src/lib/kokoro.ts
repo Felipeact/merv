@@ -16,6 +16,7 @@
  */
 
 import { KOKORO_VOICE } from '../config'
+import { loadRuntimeLocally } from './onnx'
 
 type Kokoro = {
   generate: (
@@ -76,6 +77,7 @@ export async function load(): Promise<Kokoro | null> {
 
   loading = (async () => {
     try {
+      await loadRuntimeLocally()
       const { KokoroTTS } = await import('kokoro-js')
       const tts = await KokoroTTS.from_pretrained(
         'onnx-community/Kokoro-82M-v1.0-ONNX',

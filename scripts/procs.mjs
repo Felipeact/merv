@@ -25,6 +25,8 @@ import { cpSync, existsSync, mkdirSync } from 'node:fs'
  * after the first run.
  */
 export function vendorWasm() {
+  vendorSpeechRuntime()
+  vendorFaceModels()
   const from = 'node_modules/@mediapipe/tasks-vision/wasm'
   const to = 'public/mediapipe'
   if (!existsSync(from)) return // gesture control is optional; carry on without it
@@ -35,6 +37,58 @@ export function vendorWasm() {
     console.log('  vendored the hand-tracking runtime into public/mediapipe.')
   } catch (err) {
     console.warn(`  could not vendor the hand-tracking runtime: ${err.message}`)
+  }
+}
+
+/**
+ * The same, for the ONNX runtime behind MERV's local voice (Kokoro) and local
+ * hearing (Whisper). transformers.js points the runtime at a CDN by default;
+ * the page's CSP refuses scripts from it, so both engines quietly failed to
+ * load (and the error said to add an ElevenLabs key). Served from /ort/
+ * instead; src/lib/onnx.ts points the runtime there.
+ */
+function vendorSpeechRuntime() {
+  const from = 'node_modules/onnxruntime-web/dist'
+  const to = 'public/ort'
+  const files = [
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+  ]
+  if (!existsSync(from)) return
+  try {
+    mkdirSync(to, { recursive: true })
+    for (const f of files) {
+      if (existsSync(`${from}/${f}`) && !existsSync(`${to}/${f}`)) cpSync(`${from}/${f}`, `${to}/${f}`)
+    }
+  } catch (err) {
+    console.warn(`  could not vendor the speech runtime: ${err.message}`)
+  }
+}
+
+/**
+ * The face models for the lock screen's face unlock (src/lib/faceid.ts):
+ * detection, the mesh that aligns a face, the descriptor that is matched, and
+ * the two checks that reject photos and screens. About 10 MB, served from our
+ * own origin so face unlock works offline and nothing about a face leaves the
+ * computer.
+ */
+function vendorFaceModels() {
+  const from = 'node_modules/@vladmandic/human/models'
+  const to = 'public/human-models'
+  const names = ['blazeface', 'facemesh', 'faceres', 'antispoof', 'liveness']
+  if (!existsSync(from)) return
+  try {
+    mkdirSync(to, { recursive: true })
+    for (const n of names) {
+      for (const ext of ['json', 'bin']) {
+        const f = `${n}.${ext}`
+        if (existsSync(`${from}/${f}`) && !existsSync(`${to}/${f}`)) cpSync(`${from}/${f}`, `${to}/${f}`)
+      }
+    }
+  } catch (err) {
+    console.warn(`  could not vendor the face models: ${err.message}`)
   }
 }
 

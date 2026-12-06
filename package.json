@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.220",
+    "electron-updater": "^6.8.11",
     "ws": "^8.21.1",
     "zod": "^4.4.3"
   },
@@ -45,6 +46,7 @@
     "@types/three": "^0.185.3",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^6.0.4",
+    "@vladmandic/human": "^3.3.6",
     "dompurify": "^3.4.12",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
@@ -65,6 +67,12 @@
     "directories": {
       "output": "release"
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/felipeact/merv/releases/download/desktop-latest"
+      }
+    ],
     "files": [
       "package.json",
       "desktop/**",
@@ -92,7 +100,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MERV-Setup.${ext}"
     },
     "linux": {
       "icon": "desktop/icon.png",

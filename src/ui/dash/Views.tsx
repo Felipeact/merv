@@ -349,7 +349,7 @@ export function KnowledgeView() {
 /* ------------------------------------------------------------ tools & skills */
 
 const ENV_HINTS: Record<string, string> = {
-  claude: 'ANTHROPIC_API_KEY',
+  claude: 'sign in once with `claude` (your Claude subscription), or set ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   gemini: 'GEMINI_API_KEY',
   groq: 'GROQ_API_KEY',
