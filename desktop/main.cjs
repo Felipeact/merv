@@ -66,7 +66,10 @@ if (!app.requestSingleInstanceLock()) {
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
 const DEFAULTS = {
   writes: false,
-  startAtLogin: false,
+  // Always on in the installed app (see alwaysStartAtLogin); kept as a record.
+  startAtLogin: true,
+  // You chose "Stop using MERV Core": don't join one again by yourself.
+  coreDeclined: false,
   phone: false,
   quick: false,
   lockWindows: false,
@@ -667,6 +670,44 @@ function setStartAtLogin(on) {
   })
 }
 
+/**
+ * MERV starts with the computer, always: he is the thing that answers "Hey
+ * Merv", and a terminal for MERV Core that is not running is no terminal. The
+ * tray no longer offers to turn it off. Only in the installed app, so a dev
+ * run does not register itself as a login item.
+ */
+function alwaysStartAtLogin() {
+  if (!app.isPackaged) return
+  try {
+    setStartAtLogin(true)
+  } catch (err) {
+    bridgeLog.write(`[desktop] could not set start at login: ${err?.message ?? err}\n`)
+  }
+}
+
+/**
+ * MERV Core by default: on a computer that is not yet a terminal, look for a
+ * Core on the tailnet, and if there is one, use it. Quick and silent; with no
+ * Tailscale or no Core this computer runs its own MERV as before. Not after
+ * you chose "Stop using MERV Core".
+ */
+async function joinCoreIfThere() {
+  if (CORE || settings.coreDeclined) return false
+  try {
+    const { tailnetPeers, tailnetName } = await phoneModule()
+    if (tailnetName().problem) return false
+    const found = await core.findCores(tailnetPeers(), coreFetch, 4000)
+    if (!found.length) return false
+    bridgeLog.write(`[desktop] MERV Core found at ${found[0]}; using it\n`)
+    saveSettings({ core: found[0], phone: false })
+    relaunch()
+    return true
+  } catch (err) {
+    bridgeLog.write(`[desktop] looking for MERV Core failed: ${err?.message ?? err}\n`)
+    return false
+  }
+}
+
 function openedHidden() {
   if (process.argv.includes('--hidden')) return true
   return process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin === true
@@ -986,7 +1027,7 @@ async function connectToCore() {
         : `${r.message}\n\nYou can do it later: tray → Copy this computer's memory to the Core…`,
     })
   }
-  saveSettings({ core: address, phone: false })
+  saveSettings({ core: address, phone: false, coreDeclined: false })
   relaunch()
 }
 
@@ -1033,7 +1074,7 @@ async function leaveCore() {
     noLink: true,
   })
   if (response !== 0) return
-  saveSettings({ core: '' })
+  saveSettings({ core: '', coreDeclined: true })
   relaunch()
 }
 
@@ -1093,22 +1134,12 @@ function refreshTray() {
             win?.webContents.reload()
           },
         },
-        {
-          label: 'Start with this computer',
-          type: 'checkbox',
-          checked: settings.startAtLogin,
-          click: (item) => {
-            setStartAtLogin(item.checked)
-            refreshTray()
-          },
-        },
         ...(process.platform === 'win32'
           ? [
               {
                 label: 'Lock Windows after it starts',
                 type: 'checkbox',
                 checked: settings.lockWindows,
-                enabled: settings.startAtLogin,
                 click: (item) => saveSettings({ lockWindows: item.checked }),
               },
             ]
@@ -1157,6 +1188,8 @@ app.whenReady().then(async () => {
     // macOS asks once, with the reason from Info.plist (package.json build.mac).
     await systemPreferences.askForMediaAccess('microphone').catch(() => false)
   }
+  alwaysStartAtLogin()
+  if (await joinCoreIfThere()) return
 
   if (CORE) {
     // A terminal: MERV is the Core's page, over Tailscale. Nothing of MERV's
