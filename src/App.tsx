@@ -18,7 +18,7 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { AUTOSTART, QUICK_BOOT, QUICK_LISTEN, TTS_ENGINE } from './config'
+import { AUTOSTART, IS_DESKTOP_APP, QUICK_BOOT, QUICK_LISTEN, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -748,9 +748,23 @@ export default function App() {
     window.addEventListener('keydown', onKey)
 
     // The desktop app powers him on at launch (see AUTOSTART in config.ts).
-    if (AUTOSTART) void powerOn()
+    // At login the bridge or the audio device can still be coming up, so a
+    // failed start is retried a few times rather than leaving the INITIALISE
+    // button for someone who expected MERV to simply be on.
+    let autoTimer: ReturnType<typeof setTimeout> | undefined
+    if (AUTOSTART) {
+      let tries = 0
+      const attempt = async () => {
+        await powerOn()
+        if (store.getState().phase === 'offline' && ++tries < 5) {
+          autoTimer = setTimeout(() => void attempt(), 3000)
+        }
+      }
+      void attempt()
+    }
 
     return () => {
+      clearTimeout(autoTimer)
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
       clearIdle()
@@ -777,9 +791,10 @@ export default function App() {
         <>
           <Dashboard />
           <Hud embedded />
-          {/* The core view has the full reactor; the dashboard (what a phone
-              shows) gets the orb so waking up is visible at arm's length. */}
-          <Orb />
+          {/* The core view has the full reactor; the dashboard on a phone gets
+              the orb so waking up is visible at arm's length. Not in the
+              desktop app, where it read as clutter over the interface. */}
+          {!IS_DESKTOP_APP && <Orb />}
         </>
       )}
       <Boot />

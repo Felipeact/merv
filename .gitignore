@@ -28,3 +28,4 @@ public/mediapipe/
 
 # Desktop installers (npm run desktop:build)
 release/
+public/ort/

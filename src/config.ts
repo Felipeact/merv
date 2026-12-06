@@ -97,6 +97,10 @@ export const QUICK_LISTEN =
 export const AUTOSTART =
   typeof location !== 'undefined' && new URLSearchParams(location.search).has('autostart')
 
+/** The Windows/Mac/Linux app (Electron), as opposed to a browser or the phone. */
+export const IS_DESKTOP_APP =
+  typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent)
+
 /** Either way in skips the boot sequence and its music. */
 export const QUICK_BOOT = QUICK_LISTEN || AUTOSTART
 

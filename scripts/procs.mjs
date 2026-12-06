@@ -25,6 +25,7 @@ import { cpSync, existsSync, mkdirSync } from 'node:fs'
  * after the first run.
  */
 export function vendorWasm() {
+  vendorSpeechRuntime()
   const from = 'node_modules/@mediapipe/tasks-vision/wasm'
   const to = 'public/mediapipe'
   if (!existsSync(from)) return // gesture control is optional; carry on without it
@@ -35,6 +36,33 @@ export function vendorWasm() {
     console.log('  vendored the hand-tracking runtime into public/mediapipe.')
   } catch (err) {
     console.warn(`  could not vendor the hand-tracking runtime: ${err.message}`)
+  }
+}
+
+/**
+ * The same, for the ONNX runtime behind MERV's local voice (Kokoro) and local
+ * hearing (Whisper). transformers.js points the runtime at a CDN by default;
+ * the page's CSP refuses scripts from it, so both engines quietly failed to
+ * load (and the error said to add an ElevenLabs key). Served from /ort/
+ * instead; src/lib/onnx.ts points the runtime there.
+ */
+function vendorSpeechRuntime() {
+  const from = 'node_modules/onnxruntime-web/dist'
+  const to = 'public/ort'
+  const files = [
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+  ]
+  if (!existsSync(from)) return
+  try {
+    mkdirSync(to, { recursive: true })
+    for (const f of files) {
+      if (existsSync(`${from}/${f}`) && !existsSync(`${to}/${f}`)) cpSync(`${from}/${f}`, `${to}/${f}`)
+    }
+  } catch (err) {
+    console.warn(`  could not vendor the speech runtime: ${err.message}`)
   }
 }
 

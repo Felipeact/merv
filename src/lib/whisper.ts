@@ -39,6 +39,9 @@ export async function load(): Promise<Asr | null> {
   if (loading) return loading
 
   loading = (async () => {
+    // Imported here, not at the top, so the tests can load this file in Node.
+    const { loadRuntimeLocally } = await import('./onnx')
+    await loadRuntimeLocally()
     const { pipeline } = await import('@huggingface/transformers')
     const progress_callback = (p: unknown) => {
       const pct = (p as { progress?: number })?.progress

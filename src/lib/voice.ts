@@ -406,10 +406,12 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
   if (engine === 'local') {
     void whisper.load().then((model) => {
       if (!model) {
+        // No key is needed for this; the usual cause is the one-time model
+        // download not getting through. Say that, not "add a key".
         h.onError(
-          'Speech recognition could not load on this computer' +
+          'MERV could not load its speech recogniser' +
             (whisper.lastError ? ` (${whisper.lastError.slice(0, 80)})` : '') +
-            '. Add an ElevenLabs key, or use Chrome.',
+            '. It downloads once, about 80 MB: check the internet connection, then quit and reopen MERV.',
         )
       }
     })

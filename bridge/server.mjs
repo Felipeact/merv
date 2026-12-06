@@ -1235,6 +1235,19 @@ console.log(
  * What to tell the browser when a turn ends badly. Plain sentences, because
  * whatever reaches the client is liable to be spoken.
  */
+/**
+ * MERV runs on the computer's Claude Code login: a Claude subscription, no API
+ * key. When that login is missing or expired the agent's errors talk about API
+ * keys and /login, which sends people looking for an Anthropic key they do not
+ * need. This is what to tell them instead.
+ */
+const SIGN_IN_HELP =
+  'MERV is not signed in to Claude. On this computer, open a terminal ' +
+  '(PowerShell on Windows), run claude, sign in with your Claude account, then ' +
+  'quit and reopen MERV. No API key is needed.'
+const needsSignIn = (text) =>
+  /invalid api key|please run \/login|not logged in|authentication|oauth token|credentials/i.test(String(text ?? ''))
+
 const RESULT_FAILURES = {
   error_during_execution: 'The turn failed part way through.',
   error_max_turns: 'The turn ran too long and was stopped.',
@@ -1687,7 +1700,13 @@ wss.on('connection', (socket) => {
             // empty text is indistinguishable from a turn that simply had
             // nothing to say — the HUD stops spinning and MERV stands there
             // silent. Say what happened instead.
-            if (msg.subtype === 'success') {
+            if (msg.subtype === 'success' && msg.is_error && needsSignIn(msg.result)) {
+              // Claude Code answers a missing login with a "turn" whose text is
+              // the error ("Invalid API key · Please run /login"). Read aloud,
+              // that is meaningless; say what to do instead.
+              noteBrain('error')
+              sendTurn({ type: 'error', message: SIGN_IN_HELP })
+            } else if (msg.subtype === 'success') {
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',
@@ -1738,7 +1757,8 @@ wss.on('connection', (socket) => {
     } catch (err) {
       console.error('[merv] session error:', err)
       noteBrain('error')
-      send({ type: 'error', message: String(err?.message ?? err) })
+      const text = String(err?.message ?? err)
+      send({ type: 'error', message: needsSignIn(text) ? SIGN_IN_HELP : text })
       // The stream is finished either way — nothing will ever be read from it
       // again. Leaving the socket open would leave the client believing it has
       // a working bridge, and every later question would hang for ever waiting
