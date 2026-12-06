@@ -205,7 +205,7 @@ const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
  * matters more than pace; drop back to 'low' when filming and every second of
  * dead air shows.
  */
-const EFFORT = process.env.MERV_EFFORT ?? 'high'
+const EFFORT = process.env.MERV_EFFORT ?? 'medium'
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.

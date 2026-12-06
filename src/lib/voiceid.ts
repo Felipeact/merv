@@ -24,7 +24,15 @@ async function load(): Promise<Extractor> {
     await loadRuntimeLocally()
     const { AutoProcessor, WavLMForXVector } = await import('@huggingface/transformers')
     const processor = await AutoProcessor.from_pretrained(MODEL)
-    const model = await WavLMForXVector.from_pretrained(MODEL, { dtype: 'q8' })
+    // On the graphics chip when there is one, like Whisper: several times
+    // faster, which matters now that it runs on what you say to MERV.
+    let model
+    try {
+      if (!('gpu' in navigator)) throw new Error('no WebGPU')
+      model = await WavLMForXVector.from_pretrained(MODEL, { device: 'webgpu', dtype: 'fp32' })
+    } catch {
+      model = await WavLMForXVector.from_pretrained(MODEL, { dtype: 'q8' })
+    }
     extractor = async (samples) => {
       const inputs = await processor(samples)
       const out = (await model(inputs)) as { embeddings: { data: Float32Array } }

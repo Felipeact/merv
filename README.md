@@ -158,6 +158,7 @@ be signed in on this computer.
 | **Phone and computer together** | Ask on the phone and the phone answers. The computer hears "Merv" too, but drops the question when the phone asks the same thing within a few seconds |
 | **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
+| **Quick answers** | A faster model that thinks less (Sonnet, low effort). Snappier for everyday questions, less thorough for hard ones. Switching restarts the bridge, so MERV asks for the code again |
 | **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
 
 **Hearing without a key.** The browser's free speech recognition works only in

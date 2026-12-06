@@ -60,7 +60,7 @@ if (!app.requestSingleInstanceLock()) {
 /* ------------------------------------------------------------- settings */
 
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
-const DEFAULTS = { writes: false, startAtLogin: false, phone: false, updateOffered: null }
+const DEFAULTS = { writes: false, startAtLogin: false, phone: false, quick: false, updateOffered: null }
 
 function readSettings() {
   try {
@@ -378,6 +378,11 @@ function startBridge(origin) {
         ...process.env,
         // This binary, run as plain Node.
         ELECTRON_RUN_AS_NODE: '1',
+        // "Quick answers" in the tray: a faster model thinking less, for when
+        // pace matters more than depth. Your own MERV_MODEL/MERV_EFFORT win.
+        ...(settings.quick
+          ? { MERV_MODEL: process.env.MERV_MODEL ?? 'sonnet', MERV_EFFORT: process.env.MERV_EFFORT ?? 'low' }
+          : {}),
         // The page is served on our own port; name it rather than relying on
         // the bridge's built-in range, so a changed range can't break this.
         MERV_ALLOWED_ORIGINS: [process.env.MERV_ALLOWED_ORIGINS, origin, phone?.addresses.origin]
@@ -740,6 +745,17 @@ function refreshTray() {
           checked: settings.writes,
           click: async (item) => {
             saveSettings({ writes: item.checked })
+            stopBridge()
+            await startBridge(origin)
+            win?.webContents.reload()
+          },
+        },
+        {
+          label: 'Quick answers (faster, less thorough)',
+          type: 'checkbox',
+          checked: settings.quick,
+          click: async (item) => {
+            saveSettings({ quick: item.checked })
             stopBridge()
             await startBridge(origin)
             win?.webContents.reload()
