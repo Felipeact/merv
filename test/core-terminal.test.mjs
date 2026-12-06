@@ -130,3 +130,85 @@ test('a MERV that is not a Core ignores the terminal header', async () => {
   assert.equal((await call('/health')).body.core, undefined)
   assert.equal((await call('/lock', { headers: { 'x-merv-terminal': 'desktop' } })).status, 404)
 })
+
+/* ------------------------------------------------------------- bringing memory over */
+
+const { readLocalStores, countStores, copyToCore } = require('../desktop/core.cjs')
+import { writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs'
+
+test("a PC's memory goes to the Core: only added, cleaned, backed up, behind the lock", async () => {
+  // The PC's own MERV folder.
+  const pcHome = mkdtempSync(join(tmpdir(), 'merv-pc-'))
+  homes.push(pcHome)
+  writeFileSync(
+    join(pcHome, 'memory.json'),
+    JSON.stringify([
+      { id: 'm1', text: 'My sister is called Ana', tags: ['family'], at: '2026-11-01T10:00:00Z' },
+      { id: 'm2', text: 'I take coffee black', at: '2026-11-02T10:00:00Z', secret: 'dropped' },
+      { id: 'm3', text: '' },
+    ]),
+  )
+  writeFileSync(join(pcHome, 'tasks.json'), JSON.stringify([{ id: 't1', title: 'Renew passport', priority: 'urgent!!' }]))
+  writeFileSync(join(pcHome, 'schedule.json'), '{ not json')
+  writeFileSync(join(pcHome, 'lock.json'), '{"code":"never sent"}')
+  const local = readLocalStores(pcHome)
+  assert.equal(countStores(local), 4)
+  assert.deepEqual(local.schedule, [])
+  assert.equal('lock' in local, false)
+
+  // The Core already knows one thing, under another id.
+  const { child, call } = await bridge({ MERV_CORE: '1' })
+  kids.push(child)
+  const coreHome = homes.at(-1)
+  // Reach the bridge the way the Core's /bridge path does.
+  const viaCore = (url, init) => {
+    const path = url.replace(`${CORE}/bridge`, '')
+    return call(path, { method: init.method, headers: init.headers, body: JSON.parse(init.body) }).then((r) => ({
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      json: async () => r.body,
+    }))
+  }
+  const seeded = await call('/dash/memory', { method: 'POST', body: { op: 'add', text: 'I take coffee black' } })
+  assert.equal(seeded.status, 200)
+
+  const first = await copyToCore(CORE, local, viaCore)
+  assert.equal(first.ok, true, first.message)
+  assert.equal(first.result.memory.added, 1) // Ana; coffee was already there; the empty one is dropped
+  assert.equal(first.result.memory.skipped, 2)
+  assert.equal(first.result.tasks.added, 1)
+  assert.match(first.message, /Nothing on this computer was changed/)
+  assert.ok(existsSync(first.result.backup))
+
+  const mem = JSON.parse(readFileSync(join(coreHome, 'memory.json'), 'utf8'))
+  assert.ok(mem.some((m) => m.text === 'My sister is called Ana' && m.tags[0] === 'family'))
+  assert.ok(mem.every((m) => !('secret' in m)))
+  assert.equal(mem.filter((m) => m.text === 'I take coffee black').length, 1)
+  const tasks = JSON.parse(readFileSync(join(coreHome, 'tasks.json'), 'utf8'))
+  assert.equal(tasks[0].priority, 'normal')
+
+  // Again: nothing doubles.
+  const again = await copyToCore(CORE, local, viaCore)
+  assert.equal(again.result.memory.added, 0)
+  assert.equal(again.result.tasks.added, 0)
+  assert.equal(JSON.parse(readFileSync(join(coreHome, 'memory.json'), 'utf8')).length, mem.length)
+  assert.ok(readdirSync(join(coreHome, 'backups')).length >= 1)
+
+  // Needs a page MERV trusts.
+  const noOrigin = await call('/import', { method: 'POST', headers: { origin: '' }, body: { memory: [] } })
+  assert.equal(noOrigin.status, 403)
+
+  // Locked: refused, and said so.
+  const terminal = { 'x-merv-terminal': 'desktop' }
+  await call('/lock/setup', { method: 'POST', headers: terminal, body: { code: '2468' } })
+  await call('/lock/now', { method: 'POST', headers: terminal, body: {} })
+  const locked = await copyToCore(CORE, local, viaCore)
+  assert.equal(locked.ok, false)
+  assert.equal(locked.locked, true)
+})
+
+test('only a Core takes an import', async () => {
+  const { child, call } = await bridge({})
+  kids.push(child)
+  assert.equal((await call('/import', { method: 'POST', body: { memory: [{ text: 'x' }] } })).status, 404)
+})

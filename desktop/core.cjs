@@ -7,8 +7,13 @@
  * memory, as the phone. The microphone, the voice, the camera and face unlock
  * stay here; the thinking and the remembering happen on the Core.
  *
- * Kept free of Electron so the address handling and the search can be tested.
+ * Kept free of Electron so the address handling, the search and the copy can
+ * be tested.
  */
+
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 
 /** A tailnet name for a Core, as `https://name.tailnet.ts.net`, or null. */
 function normalizeCoreAddress(text) {
@@ -99,4 +104,87 @@ function offlinePage(address) {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
 }
 
-module.exports = { normalizeCoreAddress, probeCore, findCores, coreLabel, offlinePage }
+/** What this computer's own MERV kept: the folder its bridge used (bridge/dashboard.mjs). */
+function localHome(env = process.env) {
+  return env.MERV_HOME?.trim() || path.join(os.homedir(), '.merv')
+}
+
+const STORE_NAMES = ['memory', 'tasks', 'schedule', 'workflows']
+
+/**
+ * This computer's memory, tasks, schedule and workflows, as its own MERV saved
+ * them. Not the lock (it belongs to this computer) and not the phone's token
+ * (the Core has its own).
+ */
+function readLocalStores(home = localHome()) {
+  const out = {}
+  for (const name of STORE_NAMES) {
+    try {
+      const items = JSON.parse(fs.readFileSync(path.join(home, `${name}.json`), 'utf8'))
+      out[name] = Array.isArray(items) ? items : []
+    } catch {
+      out[name] = []
+    }
+  }
+  return out
+}
+
+const countStores = (stores) => STORE_NAMES.reduce((n, k) => n + (stores[k]?.length ?? 0), 0)
+
+/**
+ * Send them to the Core, which adds what it doesn't have (bridge/server.mjs,
+ * POST /import). Says what happened in words for a dialog.
+ * @returns {Promise<{ ok: boolean, message: string, locked?: boolean, result?: object }>}
+ */
+async function copyToCore(address, stores, fetchFn) {
+  if (!countStores(stores)) return { ok: true, message: 'There was nothing on this computer to copy.' }
+  let r
+  try {
+    r = await fetchFn(`${address}/bridge/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: address, 'x-merv-terminal': 'desktop' },
+      body: JSON.stringify(stores),
+    })
+  } catch (err) {
+    return { ok: false, message: `MERV Core could not be reached (${err?.message ?? err}).` }
+  }
+  if (r.status === 423) {
+    return { ok: false, locked: true, message: 'MERV is locked. Unlock him in the window, then try again.' }
+  }
+  if (r.status === 404) {
+    return { ok: false, message: 'MERV Core needs updating first: on the mini PC run `merv-core update`, then try again.' }
+  }
+  let body = null
+  try {
+    body = await r.json()
+  } catch {
+    /* reported below */
+  }
+  if (!r.ok || !body?.ok) return { ok: false, message: `MERV Core refused it: ${body?.error ?? `error ${r.status}`}.` }
+  const part = (k, word) => {
+    const n = body[k]?.added ?? 0
+    return `${n} ${n === 1 ? word[0] : word[1]}`
+  }
+  const skipped = STORE_NAMES.reduce((n, k) => n + (body[k]?.skipped ?? 0), 0)
+  return {
+    ok: true,
+    result: body,
+    message:
+      `Copied ${part('memory', ['memory', 'memories'])}, ${part('tasks', ['task', 'tasks'])}, ` +
+      `${part('schedule', ['event', 'events'])} and ${part('workflows', ['workflow', 'workflows'])}.` +
+      (skipped ? ` ${skipped} skipped: already on the Core, or empty.` : '') +
+      ' Nothing on this computer was changed.',
+  }
+}
+
+module.exports = {
+  normalizeCoreAddress,
+  probeCore,
+  findCores,
+  coreLabel,
+  offlinePage,
+  localHome,
+  readLocalStores,
+  countStores,
+  copyToCore,
+}

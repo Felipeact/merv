@@ -894,7 +894,9 @@ async function connectToCore() {
     address = pasted
   }
 
-  const { response } = await dialog.showMessageBox({
+  const local = core.readLocalStores()
+  const localCount = core.countStores(local)
+  const { response, checkboxChecked } = await dialog.showMessageBox({
     type: 'question',
     message: `Use MERV Core on ${core.coreLabel(address)}?`,
     detail:
@@ -909,10 +911,54 @@ async function connectToCore() {
     cancelId: 1,
     defaultId: 0,
     noLink: true,
+    ...(localCount
+      ? { checkboxLabel: `Copy this computer's memory, tasks and schedule to the Core (${localCount} items)`, checkboxChecked: true }
+      : {}),
   })
   if (response !== 0) return
+  if (localCount && checkboxChecked) {
+    const r = await core.copyToCore(address, local, fetch)
+    bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
+    await dialog.showMessageBox({
+      type: r.ok ? 'info' : 'warning',
+      message: r.ok ? 'Copied to MERV Core' : 'Not copied yet',
+      detail: r.ok
+        ? r.message
+        : `${r.message}\n\nYou can do it later: tray → Copy this computer's memory to the Core…`,
+    })
+  }
   saveSettings({ core: address, phone: false })
   relaunch()
+}
+
+/** As a terminal: bring this computer's own MERV's memory to the Core, again or later. */
+async function copyMemoryToCore() {
+  const local = core.readLocalStores()
+  const n = core.countStores(local)
+  if (!n) {
+    await dialog.showMessageBox({
+      type: 'info',
+      message: 'Nothing to copy',
+      detail: `This computer's own MERV has no memory, tasks or schedule saved (${core.localHome()}).`,
+    })
+    return
+  }
+  const counts = `${local.memory.length} memories, ${local.tasks.length} tasks, ${local.schedule.length} events, ${local.workflows.length} workflows`
+  const { response } = await dialog.showMessageBox({
+    type: 'question',
+    message: `Copy this computer's memory to MERV Core?`,
+    detail:
+      `${counts}.\n\nThe Core only adds what it doesn't already have; nothing there is removed, ` +
+      'and it keeps a backup of how it was. Nothing on this computer changes.',
+    buttons: ['Copy', 'Cancel'],
+    cancelId: 1,
+    defaultId: 0,
+    noLink: true,
+  })
+  if (response !== 0) return
+  const r = await core.copyToCore(CORE, local, fetch)
+  bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
+  await dialog.showMessageBox({ type: r.ok ? 'info' : 'warning', message: r.ok ? 'Copied to MERV Core' : 'Not copied', detail: r.message })
 }
 
 async function leaveCore() {
@@ -1002,6 +1048,7 @@ function refreshTray() {
         ...(CORE
           ? [
               { label: `Using MERV Core on ${core.coreLabel(CORE)}`, enabled: false },
+              { label: "Copy this computer's memory to the Core…", click: () => void copyMemoryToCore() },
               { label: 'Stop using MERV Core…', click: () => void leaveCore() },
             ]
           : [

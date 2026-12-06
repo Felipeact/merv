@@ -25,7 +25,7 @@ import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
-import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
+import { dashServer, handleDash, importStores, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -871,6 +871,28 @@ const handleRequest = async (req, res) => {
   if (!OPEN_WHILE_LOCKED.test(req.url ?? '') && !fromPhone(req) && lock.isLocked()) {
     res.writeHead(423, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
     return res.end(JSON.stringify({ locked: true }))
+  }
+
+  // MERV Core taking in what a PC's own MERV knew (desktop/main.cjs, "Copy
+  // this PC's memory to the Core"). Only adds, after a backup; behind the
+  // lock like everything else here; and only from a page MERV trusts.
+  if (IS_CORE && req.method === 'POST' && req.url === '/import') {
+    const send = (code, body) => {
+      res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(body))
+    }
+    if (!req.headers.origin || !originAllowed(req.headers.origin)) return send(403, { error: 'Origin required' })
+    let body
+    try {
+      body = await readJson(req, 8 * 1024 * 1024)
+    } catch {
+      return send(400, { error: 'Bad request' })
+    }
+    try {
+      return send(200, importStores(body))
+    } catch (err) {
+      return send(500, { error: String(err?.message ?? err) })
+    }
   }
 
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.

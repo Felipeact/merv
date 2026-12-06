@@ -70,6 +70,13 @@ voice, the camera and the lock stay on the PC; the thinking happens on the Core.
    uses the Core now). Set up the lock again (code, face, voice): it is kept on
    the Core for its terminals, and the phone stays outside it, as before.
 
+**Bringing your memory across.** When you connect, tick *Copy this computer's
+memory, tasks and schedule to the Core*, or later choose **Copy this computer's
+memory to the Core…** in the tray. The Core only adds what it doesn't have
+(nothing there is removed, and a copy of how it was goes to
+`~/.merv/backups/`); nothing on the PC changes. MERV must be unlocked for it.
+The lock and the phone's token are not copied: each machine has its own.
+
 If the Core can't be reached, the window says so and MERV comes back by himself
 when it answers. **Stop using MERV Core…** in the tray makes the PC its own MERV
 again. As a terminal, actions run on the mini PC, not the PC, and the app's own
