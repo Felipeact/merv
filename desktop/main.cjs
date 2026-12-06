@@ -46,6 +46,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { makeUpdates } = require('./updates.cjs')
 const core = require('./core.cjs')
+const { makeDevice } = require('./device.cjs')
 
 const ROOT = app.getAppPath()
 const DIST = path.join(ROOT, 'dist')
@@ -72,6 +73,8 @@ const DEFAULTS = {
   updateOffered: null,
   // MERV Core's address, when this computer is a terminal for it (desktop/core.cjs).
   core: '',
+  // Let MERV open, list and close apps on this computer (desktop/device.cjs).
+  device: true,
 }
 
 function readSettings() {
@@ -166,6 +169,30 @@ ipcMain.on('update:offered', (event, version) => {
 ipcMain.handle('update:install', async (event) => {
   if (!CORE || !fromOurPage(event)) return { ok: false, error: 'not available' }
   return updates.install({ beforeRestart: () => (quitting = true) })
+})
+
+/**
+ * This computer's apps, for the brain wherever it runs (desktop/device.cjs,
+ * bridge/devices.mjs). Checked by exact origin, not prefix: these open things.
+ */
+const device = makeDevice(shell)
+const exactlyOurPage = (event) => {
+  try {
+    return Boolean(origin) && new URL(String(event.senderFrame?.url ?? '')).origin === new URL(origin).origin
+  } catch {
+    return false
+  }
+}
+ipcMain.handle('device:info', (event) => {
+  if (!exactlyOurPage(event) || !settings.device) return null
+  return device.info()
+})
+ipcMain.handle('device:op', async (event, op, args) => {
+  if (!exactlyOurPage(event)) return { error: 'not available' }
+  if (!settings.device) return { error: 'App control is turned off on this computer (MERV tray menu).' }
+  const result = await device.op(String(op ?? ''), args)
+  console.log(`[merv] device ${op}: ${result.error ? `refused (${result.error})` : 'done'}`)
+  return result
 })
 
 /** Asked by the brain (bridge/app.mjs), over the bridge's IPC channel. */
@@ -1056,6 +1083,16 @@ function refreshTray() {
             },
           },
         ]),
+        {
+          label: 'Let MERV open and close apps here',
+          type: 'checkbox',
+          checked: settings.device,
+          click: (item) => {
+            saveSettings({ device: item.checked })
+            // The page re-announces itself, or stops, on its next connection.
+            win?.webContents.reload()
+          },
+        },
         {
           label: 'Start with this computer',
           type: 'checkbox',

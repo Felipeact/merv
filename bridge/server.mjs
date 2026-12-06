@@ -46,6 +46,7 @@ import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import { runChecks } from './checks.mjs'
+import { devicesServer, makeDevices } from './devices.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -185,7 +186,7 @@ const ALLOW_WRITES =
 
 /**
  * Built-in capabilities to leave out entirely: `browser` (the user's own
- * Chrome), `camera`, `interface` (the ui_* tools), `phone` (Apple Shortcuts). A capability left out is
+ * Chrome), `camera`, `interface` (the ui_* tools), `phone` (Apple Shortcuts), `devices` (apps on your computers). A capability left out is
  * not merely denied — its tools never reach the model, which also saves their
  * schemas on every turn (about 3,100, 1,400 and 4,800 input tokens
  * respectively). The display itself is always on; it is how MERV shows
@@ -275,6 +276,10 @@ function allowedServers(all, list) {
 }
 
 const MCP_SERVERS = allowedServers(configuredServers(), process.env.MERV_MCP_SERVERS)
+
+/** The computers MERV can open apps on: every desktop app connected to this
+ *  bridge, whichever conversation asks (bridge/devices.mjs). */
+const DEVICES = makeDevices()
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -501,13 +506,25 @@ const PROMPT_TOOLS = `Using tools:
 - If a tool fails or isn't connected, one plain sentence saying so.
 - If you don't know, say you don't know.`
 
+const PROMPT_DEVICES = `Their computers — the \`merv_devices\` tools open apps and web pages on the
+computer the user is at (or one they name), even though you run elsewhere:
+- "Open Chrome", "open Spotify", "start Word": open_app. "Put YouTube on",
+  "open gmail.com": open_url (browser "chrome" when they say Chrome).
+- Say in a few words what you are opening; do not ask first. If it fails, say
+  why in one sentence.
+
+`
+/** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
+const chromeHere = () => !DISABLED.has('browser') && !(process.env.MERV_CORE === '1' && process.env.MERV_CHROME !== '1')
+
 const SYSTEM_PROMPT = () => [
   PROMPT_CORE,
   `Right now it is ${new Date().toString()}.\n\n`,
   PROMPT_DASH,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
-  DISABLED.has('browser') ? '' : PROMPT_BROWSER,
+  chromeHere() ? PROMPT_BROWSER : '',
+  DISABLED.has('devices') ? '' : PROMPT_DEVICES,
   DISABLED.has('camera') ? '' : PROMPT_EYES,
   PROMPT_TOOLS,
 ].join('')
@@ -1445,7 +1462,14 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
       options: {
         // No display, interface, camera, browser or phone tools: every one of
         // them draws on, or asks, a page that is not open.
-        mcpServers: { ...MCP_SERVERS, merv_dash: dashServer(), ...phone },
+        mcpServers: {
+          ...MCP_SERVERS,
+          merv_dash: dashServer(),
+          ...phone,
+          // The computers are not the page: "open Spotify on the PC" from the
+          // phone or AirPods reaches whichever desktop app is connected.
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES }) }),
+        },
         systemPrompt: [
           PROMPT_CORE,
           `Right now it is ${new Date().toString()}.\n\n`,
@@ -1671,6 +1695,8 @@ wss.on('connection', (socket, req) => {
    */
   const waiting = new Map()
   let asks = 0
+  /** This socket's computer, once its desktop app has said hello. */
+  let deviceId = null
 
   const ask = (kind, args, timeoutMs = 20_000) =>
     new Promise((resolve, reject) => {
@@ -1805,9 +1831,15 @@ wss.on('connection', (socket, req) => {
         // The user's own Chrome, over the extension's native-host socket. It
         // holds no per-connection state, but it is built here with the rest so
         // the write gate is read once, at the same point as everything else.
-        ...(DISABLED.has('browser')
+        // Not on MERV Core: no Chrome runs on that box, and "open Chrome"
+        // means the computer the user is at, which merv_devices reaches.
+        ...(!chromeHere()
           ? {}
           : { merv_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) }),
+        // Apps and pages on the user's own computers (bridge/devices.mjs).
+        ...(DISABLED.has('devices')
+          ? {}
+          : { merv_devices: devicesServer(DEVICES, { hereId: () => deviceId, allowWrites: ALLOW_WRITES }) }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')
@@ -2000,7 +2032,16 @@ wss.on('connection', (socket, req) => {
       return
     }
 
+    if (msg.type === 'device-hello') {
+      // A desktop app, offering this computer to act on.
+      if (deviceId) DEVICES.gone(deviceId)
+      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask })
+      console.log(`[merv] computer connected: ${msg.name} (${msg.platform})`)
+      return
+    }
+
     if (msg.type === 'ask' && typeof msg.text === 'string') {
+      if (deviceId) DEVICES.touch(deviceId)
       if (isPhone) phoneAsked()
       else localAsked(socket)
       /**
@@ -2058,6 +2099,7 @@ wss.on('connection', (socket, req) => {
   })
 
   socket.on('close', () => {
+    if (deviceId) DEVICES.gone(deviceId)
     noteSession(-1)
     console.log('[merv] client disconnected')
     closed = true

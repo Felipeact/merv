@@ -1,6 +1,7 @@
 import type { AskHandlers } from './anthropic'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
+import { desktop } from './desktop'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
@@ -197,6 +198,19 @@ function dispatch(ws: WebSocket) {
         .filter(Boolean)
       onServers?.(servers)
       firstReady.resolve()
+    } else if (msg.type === 'device-op' && msg.id) {
+      // The brain, wherever it runs, asking this computer to open or close an
+      // app (bridge/devices.mjs → desktop/device.cjs). Always answered.
+      const id = msg.id
+      const op = String(msg.op ?? '')
+      const run = desktop?.deviceOp
+        ? desktop.deviceOp(op, (msg.args ?? {}) as Record<string, unknown>)
+        : Promise.resolve({ error: 'This screen is not the MERV desktop app.' })
+      run
+        .catch((err: Error) => ({ error: String(err?.message ?? err) }))
+        .then((result) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id, ...result }))
+        })
     } else if (msg.type === 'checks' && Array.isArray(msg.items)) {
       checks = { items: msg.items, done: !!msg.done }
       onChecks?.(checks.items, checks.done)
@@ -234,6 +248,20 @@ function dispatch(ws: WebSocket) {
   })
 }
 
+/**
+ * Tell the bridge this screen is a computer it can open apps on: the desktop
+ * app, with app control on. A browser tab or the phone says nothing, and so
+ * is never offered as a device.
+ */
+function announceDevice(ws: WebSocket) {
+  void desktop
+    ?.deviceInfo?.()
+    .then((info) => {
+      if (info && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'device-hello', ...info }))
+    })
+    .catch(() => {})
+}
+
 function connect(): Promise<WebSocket> {
   if (socket?.readyState === WebSocket.OPEN) return Promise.resolve(socket)
   if (connecting) return connecting
@@ -268,6 +296,7 @@ function connect(): Promise<WebSocket> {
       socket = ws
       attempt = 0
       dispatch(ws)
+      announceDevice(ws)
       settle(null)
       onConnection?.(everConnected ? 'reconnected' : 'open')
       everConnected = true

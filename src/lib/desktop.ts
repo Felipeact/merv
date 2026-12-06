@@ -14,6 +14,10 @@ type Desktop = {
   installUpdate(): Promise<{ ok: boolean; version?: string; error?: string; already?: boolean }>
   /** The window was shown (true) or hidden/minimised (false). */
   onWindowShown(fn: (shown: boolean) => void): void
+  /** This computer, for the brain to act on (desktop/device.cjs). Null when
+   *  app control is off. Missing on apps older than 0.1.23. */
+  deviceInfo?(): Promise<{ name: string; platform: string } | null>
+  deviceOp?(op: string, args: Record<string, unknown>): Promise<{ text?: string; error?: string }>
 }
 
 export const desktop: Desktop | null =
