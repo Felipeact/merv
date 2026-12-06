@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
+    "remote": "node scripts/remote.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",

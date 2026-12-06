@@ -710,6 +710,30 @@ function corsFor(req) {
   return headers
 }
 
+/**
+ * Where the reader view's images should point.
+ *
+ * Normally that is this bridge, on localhost. Opened from a phone, the page
+ * reaches the bridge through its own server's /bridge proxy (vite.config.ts),
+ * and localhost would be the phone itself, so the page passes the address it
+ * used. Only an origin the socket would already trust is accepted, and only
+ * at /bridge: anything else falls back to localhost, which at worst leaves a
+ * reader view without its pictures.
+ */
+function pageBase(asked) {
+  const fallback = `http://localhost:${PORT}`
+  if (!asked) return fallback
+  let url
+  try {
+    url = new URL(asked)
+  } catch {
+    return fallback
+  }
+  if (url.pathname.replace(/\/+$/, '') !== '/bridge' || url.search || url.hash) return fallback
+  if (!originAllowed(url.origin)) return fallback
+  return `${url.origin}/bridge`
+}
+
 // One HTTP server for both the speech proxy and the WebSocket upgrade.
 const http = await import('node:http')
 
@@ -860,7 +884,7 @@ const handleRequest = async (req, res) => {
     const target = asked.searchParams.get('url') ?? ''
     const mode = asked.searchParams.get('mode') === 'live' ? 'live' : 'reader'
     try {
-      const page = await renderPage(target, mode, `http://localhost:${PORT}`)
+      const page = await renderPage(target, mode, pageBase(asked.searchParams.get('base')))
       res.writeHead(200, { ...cors, ...page.headers })
       return res.end(page.body)
     } catch (err) {

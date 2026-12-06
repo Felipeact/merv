@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useStore, type Blade } from '../store'
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, toBridge } from '../config'
 import { sanitisePanelHtml } from './sanitise'
 import { frameSpan, peaceScroll, pinchCount } from '../lib/hands'
 import * as camera from '../lib/camera'
@@ -48,7 +48,7 @@ const DISK_PATH =
 /** Route a source through the bridge, which is the only origin that can
  *  actually fetch it — and the only one the page CSP will load from. */
 function viaBridge(raw: string, route: 'img' | 'media'): string {
-  const src = String(raw ?? '').trim()
+  const src = toBridge(String(raw ?? '').trim())
   if (!src) return ''
   const path = src.replace(/^file:\/\//, '')
   if (DISK_PATH.test(path)) {
@@ -61,7 +61,13 @@ function viaBridge(raw: string, route: 'img' | 'media'): string {
 
 /** A whole document, rendered by the bridge so it can be framed at all. */
 const pageUrl = (url: string, mode: 'reader' | 'live') =>
-  `${BRIDGE_HTTP_URL}/page?mode=${mode}&url=${encodeURIComponent(url)}`
+  `${BRIDGE_HTTP_URL}/page?mode=${mode}&url=${encodeURIComponent(url)}` +
+  // Reached through the page's own server (a phone over Tailscale), the bridge
+  // cannot see the address the browser used, and the reader view's images must
+  // point back at it. The bridge only honours a base on an origin it trusts.
+  (BRIDGE_HTTP_URL.startsWith('http://localhost:')
+    ? ''
+    : `&base=${encodeURIComponent(BRIDGE_HTTP_URL)}`)
 
 /**
  * The three embed hosts, and only these.

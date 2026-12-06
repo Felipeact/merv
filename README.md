@@ -133,6 +133,67 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey MERV"**.
 > It has to be a real browser window. Embedded preview panes block the
 > microphone, so MERV will look perfectly alive and simply never respond.
 
+## Use it from your phone, anywhere
+
+MERV can run on your computer and be used from your phone over any connection,
+home Wi-Fi or mobile data, through [Tailscale](https://tailscale.com), a free
+private network between your own devices. Nothing is opened to the internet.
+
+**One-time setup**
+
+1. Install Tailscale on this computer and on your phone, and sign in to the
+   same account on both: <https://tailscale.com/download>
+2. In the [Tailscale admin console](https://login.tailscale.com/admin/dns),
+   turn on **MagicDNS** and **HTTPS Certificates**. Phones only allow the
+   microphone on `https://` pages, and this is what provides it.
+3. Linux only: run `sudo tailscale set --operator=$USER` once so `tailscale
+   serve` works without sudo.
+
+**Every time**
+
+```bash
+npm run remote               # or: npm run remote -- --writes
+```
+
+It builds the interface, starts the bridge and the interface on this computer,
+and runs `tailscale serve`. Then it prints an address like
+`https://my-laptop.tail1234.ts.net`. Open that address on your phone, tap
+**INITIALISE**, and allow the microphone. Ctrl-C stops all of it, the Tailscale
+address included.
+
+**Install it as an app**
+
+- **iPhone (Safari):** Share → **Add to Home Screen**
+- **Android (Chrome):** ⋮ → **Install app** (or **Add to Home screen**)
+- **Desktop Chrome / Edge:** the install icon at the right of the address bar
+
+It then opens full screen with MERV's icon, like any other app. The computer
+still has to be on and running `npm run remote`, because that is where the
+brain lives.
+
+**How it works.** The page reaches the bridge through its own server at
+`/bridge`, and Vite forwards that to the bridge on `127.0.0.1:8787`. The bridge
+never listens on a network interface, and it only accepts the Tailscale address
+because `npm run remote` names it in `MERV_ALLOWED_ORIGINS`. Opened on
+`localhost`, nothing changes: the page talks to the bridge directly, as before.
+
+| Flag | Effect |
+|---|---|
+| `--writes` | Let MERV take real actions, as with `npm start -- --writes` |
+| `--dev` | Serve the live-reloading dev server instead of a build (slow over mobile data) |
+| `--host NAME` | Skip Tailscale and serve under your own HTTPS reverse proxy's name |
+| `--no-serve` | Start MERV only; run the tunnel yourself |
+
+> ⚠️ Use `tailscale serve`, never `tailscale funnel`. Funnel publishes the
+> address to the whole internet, and the bridge has no login of its own: anyone
+> who reached it could drive the agent on your computer. Anyone you share your
+> tailnet with can reach it too.
+
+> **Voice on the phone.** Android Chrome listens with its built-in speech
+> recognition. On iPhone that recogniser is unreliable, so set an ElevenLabs key
+> (see below): speech is then transcribed on the computer and works on any
+> phone.
+
 ---
 
 ## How it works
@@ -294,6 +355,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `MERV_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
 | `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface` |
 | `MERV_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
+| `MERV_PUBLIC_HOSTS` | `.ts.net` | Extra names the interface server answers to (Vite's host check); `npm run remote -- --host` sets it |
 | `MERV_ALLOW_NO_ORIGIN` | off | Accept connections with no `Origin` header |
 | `MERV_WORKSPACE` | `~/.merv/workspace` | The agent's working directory; file tools are confined to it and the temp directory |
 | `MERV_FILE_ROOTS` | none | Extra folders the file tools and the `/file` endpoint may use |
@@ -311,7 +373,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | Variable | Effect |
 |---|---|
 | `VITE_BACKEND` | `bridge` (default) or `direct` |
-| `VITE_BRIDGE_URL` | Where to reach the bridge |
+| `VITE_BRIDGE_URL` | Where to reach the bridge. Default: `ws://localhost:8787` on this machine, or `/bridge` on the page's own address anywhere else |
 | `VITE_TTS_ENGINE` | `system` or `kokoro` |
 | `VITE_KOKORO_VOICE` | Voice for the Kokoro engine |
 | `VITE_USE_ELEVENLABS` | Force the ElevenLabs voice on |
@@ -401,7 +463,7 @@ not forward it.
 
 `npm test` runs the bridge's tests with Node's built-in runner. They cover the
 network binding, the tool policy, the dashboard store, the MCP server allowlist
-and the WSL browser relay, which runs only under WSL. The network and allowlist tests start the
+the WSL browser relay, which runs only under WSL, and the `/bridge` proxy used for remote access. The network and allowlist tests start the
 bridge on a random loopback port, and none of the tests opens an agent session.
 
 ---
@@ -414,6 +476,10 @@ The bridge's defences live in `bridge/server.mjs` and `bridge/policy.mjs`:
   `127.0.0.1` or `[::1]`, which blocks DNS rebinding.
 - The WebSocket accepts only local dev origins (add more with
   `MERV_ALLOWED_ORIGINS`).
+- Remote use (`npm run remote`) keeps all of that: the bridge stays on
+  loopback behind the interface server's `/bridge` proxy, the tailnet address
+  is added to the origin allowlist explicitly, and Tailscale `serve` (not
+  `funnel`) limits who can reach it to your own devices.
 - `/file`, `/img` and `/media` validate the scheme, confine to allowed roots,
   resolve the real path, and refuse private and loopback addresses (SSRF guard).
 - The tool gate (`decideTool`) is default-deny for effectful MCP tools.

@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify'
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, toBridge } from '../config'
 
 /**
  * The safety boundary for model-authored markup.
@@ -42,8 +42,9 @@ const DISK_PATH =
  * leaves the page for those, so there is nothing to proxy.
  */
 function rewriteSrc(el: Element, attr: 'src' | 'poster', route: 'img' | 'media') {
-  const raw = el.getAttribute(attr) ?? ''
+  const raw = toBridge(el.getAttribute(attr) ?? '')
   if (!raw) return
+  el.setAttribute(attr, raw)
 
   const path = raw.replace(/^file:\/\//, '')
   if (DISK_PATH.test(path)) {

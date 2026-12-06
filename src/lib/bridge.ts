@@ -263,9 +263,14 @@ function connect(): Promise<WebSocket> {
        * So say both, and put the actual port in front of them, since that is
        * the fact that distinguishes the two cases at a glance.
        */
+      const remote = BRIDGE_WS_URL.endsWith('/bridge')
       settle(
         new Error(
-          `Cannot reach the bridge at ${BRIDGE_WS_URL}. Either it is not ` +
+          remote
+            ? `Cannot reach the bridge through ${location.host}. Start MERV on ` +
+              'the computer with `npm run remote`, which also tells the bridge ' +
+              'to accept this address.'
+            : `Cannot reach the bridge at ${BRIDGE_WS_URL}. Either it is not ` +
             'running (start it with `npm start`), or this page is on a port it ' +
             `refuses — it accepts localhost:5173-5199 and 4173-4199, and this ` +
             `page is on ${location.port || '80'}.`,

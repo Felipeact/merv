@@ -2,8 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#01060c" />
+
+    <!--
+      Installable as an app: Add to Home Screen on a phone, Install on desktop
+      Chrome/Edge. Opened that way it runs full screen with no browser bar.
+      There is deliberately no service worker: MERV is useless without its
+      bridge, so offline caching would buy nothing, and a cached shell is
+      exactly how a phone ends up showing last week's interface.
+    -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="MERV" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
     <!--
       Defence in depth behind the sanitiser in src/ui/Panels.tsx.
@@ -38,6 +53,10 @@
       have been through the bridge — script-stripped, served under their own
       tight CSP, and sandboxed at the iframe — can be framed at all.
 
+      'self' in frame-src covers the same bridge reached through this page's
+      own server at /bridge, which is how a phone sees it (vite.config.ts). The
+      framed pages are sandboxed without allow-same-origin either way.
+
       The rest is loose on purpose, because the voice stack needs it:
       'wasm-unsafe-eval' and 'unsafe-eval' for the ONNX runtime and the inline
       espeak-ng WASM, blob: workers for the wake-word engine and the speech
@@ -51,7 +70,7 @@
         default-src 'self';
         base-uri 'self';
         object-src 'none';
-        frame-src https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com http://localhost:8787 http://127.0.0.1:8787;
+        frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com http://localhost:8787 http://127.0.0.1:8787;
         img-src 'self' data: blob: http://localhost:8787 http://127.0.0.1:8787;
         script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:;
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
