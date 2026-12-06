@@ -19,6 +19,17 @@ export type LockStatus = {
   voiceOnly: boolean
 }
 
+/** What a page the lock does not cover (the phone) is told. */
+const NO_LOCK: LockStatus = {
+  enabled: false,
+  locked: false,
+  face: false,
+  voice: false,
+  retryInMs: 0,
+  idleMinutes: 0,
+  voiceOnly: false,
+}
+
 export type LockReply = {
   ok: boolean
   error?: string
@@ -41,6 +52,9 @@ async function post(path: string, body: unknown): Promise<LockReply> {
 export async function lockStatus(): Promise<LockStatus | null> {
   try {
     const res = await fetch(`${BRIDGE_HTTP_URL}/lock`, { cache: 'no-store' })
+    // The phone: the lock is this computer's only, and the bridge says so with
+    // a 404. That is an answer (no lock here), not a bridge still starting.
+    if (res.status === 404) return NO_LOCK
     if (!res.ok) return null
     return (await res.json()) as LockStatus
   } catch {

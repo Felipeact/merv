@@ -335,6 +335,27 @@ type Item = {
   audio?: Promise<string | null> | null
 }
 
+/**
+ * Call from inside a tap, before any await: on iPhone and iPad the system
+ * voice and page audio stay silent for good unless their first use happens
+ * during a user gesture. MERV's first sentence comes seconds after the
+ * INITIALISE tap (the boot show, the bridge), so without this every answer on
+ * the phone was spoken into nothing. A silent, empty utterance is enough to
+ * unlock speech, and creating the output context here unlocks the audio path.
+ */
+export function unlockSpeech(): void {
+  try {
+    if (typeof speechSynthesis !== 'undefined') {
+      const u = new SpeechSynthesisUtterance(' ')
+      u.volume = 0
+      speechSynthesis.speak(u)
+    }
+  } catch {
+    /* no speech engine: the cloud voice, if any, still works */
+  }
+  outputContext()
+}
+
 export function createSpeaker(): Speaker {
   const queue: Item[] = []
   let buffer = ''

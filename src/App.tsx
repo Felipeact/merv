@@ -14,7 +14,7 @@ import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
-import { createSpeaker, cycleVoice, currentVoiceName } from './lib/tts'
+import { createSpeaker, cycleVoice, currentVoiceName, unlockSpeech } from './lib/tts'
 import * as sfx from './lib/sfx'
 import * as music from './lib/music'
 import * as hands from './lib/hands'
@@ -370,6 +370,9 @@ export default function App() {
 
   const ignite = async () => {
     const s = store.getState()
+
+    // First, before any await: iOS only lets speech start inside the tap.
+    unlockSpeech()
 
     // Must happen inside the click handler — browsers won't start an
     // AudioContext or speech synthesis without a user gesture.
