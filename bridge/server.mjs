@@ -23,6 +23,7 @@ import { phoneServer } from './phone.mjs'
 import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { makeLock } from './lock.mjs'
+import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -749,6 +750,8 @@ const http = await import('node:http')
 // The lock (bridge/lock.mjs). Off until a code is set; the desktop app asks
 // for one on first start.
 const LOCK_IDLE_MIN = Number(process.env.MERV_LOCK_IDLE_MIN) || 10
+// The desktop app's message channel, when it started us (desktop/main.cjs).
+const DESKTOP = desktopLink()
 const lock = makeLock({ file: join(MERV_HOME, 'lock.json'), idleMs: LOCK_IDLE_MIN * 60_000 })
 
 /**
@@ -1723,6 +1726,8 @@ wss.on('connection', (socket, req) => {
         // The command centre's own store — tasks, schedule, memory. Local
         // JSON files under MERV_HOME, nothing outward-facing.
         merv_dash: dashServer(),
+        // MERV's own updates, only when the desktop app started the bridge.
+        ...(DESKTOP ? { merv_app: appServer(DESKTOP) } : {}),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk

@@ -28,6 +28,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Each build gets a higher version, which is how an installed MERV knows
+      # this one is newer (desktop/updates.cjs reads latest.yml from the release).
+      - name: Number this build
+        shell: bash
+        run: npm pkg set version="0.1.${{ github.run_number }}"
       - name: Build the installer
         run: npm run desktop:build
       - name: Check the bridge starts on Windows
@@ -43,7 +48,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MERV-Setup
-          path: release/MERV-Setup.exe
+          path: |
+            release/MERV-Setup.exe
+            release/MERV-Setup.exe.blockmap
+            release/latest.yml
           retention-days: 14
       - name: Publish as the desktop-latest release
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -52,11 +60,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete desktop-latest --yes --cleanup-tag || true
-          gh release create desktop-latest release/MERV-Setup.exe \
+          test -f release/latest.yml
+          VERSION=$(npm pkg get version | tr -d '"')
+          gh release create desktop-latest release/MERV-Setup.exe release/MERV-Setup.exe.blockmap release/latest.yml \
             --prerelease \
             --target "$GITHUB_SHA" \
-            --title "MERV for Windows (latest build)" \
-            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Download MERV-Setup.exe and run it. Windows SmartScreen warns because the app is not signed: More info, then Run anyway."
+            --title "MERV for Windows $VERSION" \
+            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Download MERV-Setup.exe and run it. Once installed, MERV updates itself from here: it asks first. Windows SmartScreen warns because the app is not signed: More info, then Run anyway."
 
   tests:
     runs-on: windows-latest

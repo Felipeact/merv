@@ -6,6 +6,7 @@ import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
 import { LockScreen } from './ui/LockScreen'
 import { useLockGate } from './ui/useLockGate'
+import { desktop } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
@@ -92,6 +93,9 @@ export default function App() {
   const turn = useRef(0)
   // The lock (bridge/lock.mjs): nothing starts until the person is let in.
   const lock = useLockGate()
+  // Set when MERV has just asked whether to install an update, so the reply
+  // ("yes", "not now") reaches the brain with what it answers.
+  const updateNote = useRef<string | null>(null)
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -157,7 +161,9 @@ export default function App() {
     let filled = false
 
     try {
-      const { text } = await ask(said, history.current, {
+      const note = updateNote.current
+      updateNote.current = null
+      const { text } = await ask(note ? `${note}\n\n${said}` : said, history.current, {
         onText: (delta) => {
           if (stale()) return
           if (!started) {
@@ -584,6 +590,61 @@ export default function App() {
         if (store.getState().phase !== 'offline') goDormant()
       },
     })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // -- updates (desktop app) -----------------------------------------------
+
+  /**
+   * A newer MERV is out (desktop/updates.cjs). He asks, out loud, once, and
+   * only when you are around: straight away if you talked to him in the last
+   * few minutes, otherwise when your next conversation ends. Nothing installs
+   * unless you say yes; the brain does that with install_update.
+   */
+  useEffect(() => {
+    if (!desktop) return
+    const RECENT_MS = 5 * 60_000
+    let waiting: string | null = null
+    let lastBusy = 0
+    let pending: ReturnType<typeof setTimeout> | null = null
+
+    const offer = () => {
+      if (!waiting || !lock.isOpen()) return
+      if (store.getState().phase !== 'dormant' || Date.now() - lastBusy > RECENT_MS) return
+      const version = waiting
+      waiting = null
+      desktop?.updateOffered(version)
+      store.getState().setPhase('waking')
+      const spk = createSpeaker()
+      speaker.current = spk
+      spk.say(`A new version of MERV is ready, ${version}. Shall I install it now? I'll be gone for about a minute while I restart.`)
+      void spk.end()
+      listen(AWAIT_SPEECH_MS)
+      updateNote.current =
+        `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
+        'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
+        'and that they can ask you about updates any time.]'
+    }
+
+    const unsub = store.subscribe((s, prev) => {
+      if (s.phase === prev.phase) return
+      if (s.phase !== 'dormant' && s.phase !== 'offline' && s.phase !== 'boot') lastBusy = Date.now()
+      if (s.phase === 'dormant') {
+        // The question went unanswered; a later "yes" is not about it.
+        updateNote.current = null
+        if (pending) clearTimeout(pending)
+        pending = setTimeout(offer, 1500)
+      }
+    })
+    desktop.onUpdateOffer(({ version }) => {
+      if (!version) return
+      waiting = version
+      offer()
+    })
+    return () => {
+      unsub()
+      if (pending) clearTimeout(pending)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

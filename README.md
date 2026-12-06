@@ -153,7 +153,7 @@ be signed in on this computer.
 | | |
 |---|---|
 | **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
-| **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · Open logs folder · Quit |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · **Check for updates** · Open logs folder · Quit |
 | **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
 | **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
@@ -170,6 +170,25 @@ To use Whisper in the browser too, set `VITE_STT=local`.
 developer certificate, so the system warns you. On a Mac, right-click the app →
 **Open** → **Open**. On Windows, **More info** → **Run anyway**. macOS then asks for
 the microphone; allow it.
+
+### Updates
+
+The installed Windows app keeps itself up to date from the `desktop-latest`
+release on GitHub, where every push publishes a new numbered build.
+
+- It checks a minute after starting, then every 6 hours. A check only looks;
+  nothing is downloaded or installed until you say so.
+- When there's a new version, MERV **asks you out loud**, once a day at most and
+  only when you're around: right after a conversation, never out of the blue.
+  Say "yes" and he downloads it, restarts into the installer and comes back
+  about a minute later. Say "not now" and he asks again the next day.
+- Ask any time: **"Is there an update?"** or **"What version are you?"** If
+  there is one, he asks whether to install it.
+- The tray menu shows the version state: **Check for updates**, **Install update … and
+  restart**, or the download progress.
+- The download is checked against the checksum published with it before it
+  runs. Builds from source (`npm run desktop`) and Mac builds don't update
+  themselves.
 
 ### The lock
 
