@@ -465,6 +465,14 @@ export default function App() {
         case 'reset':
           s.resetUi()
           break
+        case 'yield':
+          // The same question was just asked on the phone, which answers it
+          // (bridge/server.mjs, "The phone wins"). Drop ours without a word.
+          if (s.phase !== 'offline' && s.phase !== 'boot' && s.phase !== 'dormant') {
+            interrupt()
+            goDormant()
+          }
+          break
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break

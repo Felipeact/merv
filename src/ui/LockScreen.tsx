@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import * as faceid from '../lib/faceid'
 import * as voiceid from '../lib/voiceid'
+import { refreshVoiceGate } from '../lib/voicegate'
 import {
   enroll,
   forget,
   setCode,
+  setPrefs,
   unlockWith,
   unlockWithCode,
   type LockStatus,
@@ -328,6 +330,7 @@ function Manage({ status, onClose }: { status: LockStatus; onClose: () => void }
   const drop = async (kind: 'face' | 'voice') => {
     const r = await forget(kind)
     if (r.status) setSt(r.status)
+    refreshVoiceGate()
     setNote(r.ok ? `${kind === 'face' ? 'Face' : 'Voice'} unlock removed.` : (r.error ?? 'Could not remove.'))
   }
 
@@ -349,7 +352,7 @@ function Manage({ status, onClose }: { status: LockStatus; onClose: () => void }
     return (
       <>
         <h1 className="lock-title">Set up voice unlock</h1>
-        <VoiceEnroll skipLabel="Cancel" onDone={() => { setSt({ ...st, voice: true }); setView('menu') }} />
+        <VoiceEnroll skipLabel="Cancel" onDone={() => { setSt({ ...st, voice: true }); refreshVoiceGate(); setView('menu') }} />
       </>
     )
   return (
@@ -365,6 +368,21 @@ function Manage({ status, onClose }: { status: LockStatus; onClose: () => void }
         {st.face && <button className="lock-secondary" onClick={() => void drop('face')}>Remove face unlock</button>}
         <button onClick={() => setView('voice')}>{st.voice ? 'Redo voice unlock' : 'Add voice unlock'}</button>
         {st.voice && <button className="lock-secondary" onClick={() => void drop('voice')}>Remove voice unlock</button>}
+        {st.voice && (
+          <label className="lock-check">
+            <input
+              type="checkbox"
+              checked={st.voiceOnly}
+              onChange={async (e) => {
+                const r = await setPrefs({ voiceOnly: e.target.checked })
+                if (r.status) setSt(r.status)
+                refreshVoiceGate()
+                setNote(r.ok ? (e.target.checked ? 'MERV answers only your voice.' : 'MERV answers anyone.') : (r.error ?? 'Could not change.'))
+              }}
+            />
+            Only answer my voice (ignore other people and the TV)
+          </label>
+        )}
         <button className="lock-secondary" onClick={onClose}>Close</button>
       </div>
       <p className="lock-note" aria-live="polite">{note}</p>

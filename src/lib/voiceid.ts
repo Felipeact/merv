@@ -39,6 +39,11 @@ async function load(): Promise<Extractor> {
 
 export const preload = () => void load().catch(() => {})
 
+/** The speaker embedding of 16 kHz mono samples. */
+export async function embed(samples: Float32Array): Promise<number[]> {
+  return (await load())(samples)
+}
+
 /** Record `ms` of the microphone and return its speaker embedding. */
 export async function listen(ms = 3500, onLevel?: (level: number) => void): Promise<number[]> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })

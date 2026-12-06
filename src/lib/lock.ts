@@ -15,12 +15,15 @@ export type LockStatus = {
   voice: boolean
   retryInMs: number
   idleMinutes: number
+  /** Only answer the voice that was set up (src/lib/voicegate.ts). */
+  voiceOnly: boolean
 }
 
 export type LockReply = {
   ok: boolean
   error?: string
   score?: number
+  owner?: boolean
   retryInMs?: number
   samples?: number
   status?: LockStatus
@@ -52,6 +55,9 @@ export const enroll = (kind: 'face' | 'voice', sample: number[], replace = false
   post('/lock/enroll', { kind, sample, replace })
 export const forget = (kind: 'face' | 'voice') => post('/lock/forget', { kind })
 export const lockNow = () => post('/lock/now', {})
+/** How much a speaker embedding sounds like the owner. Opens nothing. */
+export const voiceCheck = (sample: number[]) => post('/lock/voice-check', { sample })
+export const setPrefs = (prefs: { voiceOnly?: boolean }) => post('/lock/prefs', prefs)
 
 let lastTouch = 0
 /** Activity for the idle lock. Throttled: the bridge only needs it now and then. */

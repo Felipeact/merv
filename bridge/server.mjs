@@ -22,7 +22,7 @@ import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
 import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
-import { makeLock } from './lock.mjs'
+import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
@@ -778,7 +778,7 @@ async function readJson(req, max = 64 * 1024) {
   return text ? JSON.parse(text) : {}
 }
 
-/** GET /lock, POST /lock/{unlock,setup,enroll,forget,now,touch}. */
+/** GET /lock, POST /lock/{unlock,setup,enroll,forget,now,touch,voice-check,prefs}. */
 async function handleLock(req, res, cors) {
   const path = (req.url ?? '').split('?')[0]
   const json = (code, body) => {
@@ -823,6 +823,14 @@ async function handleLock(req, res, cors) {
     case '/lock/touch':
       lock.touch()
       out = { ok: true }
+      break
+    case '/lock/voice-check': {
+      const score = lock.voiceScore(body.sample)
+      out = score === null ? { ok: false, error: 'No voice to compare with.' } : { ok: true, score, owner: score >= VOICE_OWNER }
+      break
+    }
+    case '/lock/prefs':
+      out = lock.setPrefs(body)
       break
     default:
       return json(404, { error: 'Not found' })
@@ -923,6 +931,7 @@ const handleRequest = async (req, res) => {
     const question = questionFrom(body, req.headers['content-type'])
     if (!question) return reply(400, 'I did not catch a question.')
     console.log('[merv] question from the phone')
+    phoneAsked()
     const send = (answer) => {
       if (!json) return reply(200, answer.say || 'Done.')
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -1513,10 +1522,44 @@ lock.onLock((why) => {
 // Idle relock happens on the next check; make sure there is one.
 setInterval(() => lock.isLocked(), 15_000).unref()
 
+/**
+ * The phone wins.
+ *
+ * The computer listens for his name all the time, so asking on the phone in
+ * the same room is heard twice, and the computer often answers first. A
+ * question from the phone (its page, or the screen-off Shortcut) within a few
+ * seconds of one from this computer is the same question: the computer's page
+ * is told to drop its turn (src/App.tsx, ui op 'yield'), in either order.
+ */
+const YIELD_MS = 10_000
+let phoneAskedAt = 0
+const localAskedAt = new Map()
+const yieldTo = (socket) => {
+  try {
+    socket.send(JSON.stringify({ type: 'ui', op: 'yield', args: {} }))
+  } catch {
+    /* closing */
+  }
+}
+function phoneAsked() {
+  phoneAskedAt = Date.now()
+  for (const [socket, at] of localAskedAt) {
+    if (phoneAskedAt - at < YIELD_MS) yieldTo(socket)
+  }
+}
+function localAsked(socket) {
+  localAskedAt.set(socket, Date.now())
+  if (Date.now() - phoneAskedAt < YIELD_MS) yieldTo(socket)
+}
+
 wss.on('connection', (socket, req) => {
-  if (!fromPhone(req)) {
+  const isPhone = fromPhone(req)
+  if (!isPhone) {
     localSockets.add(socket)
-    socket.on('close', () => localSockets.delete(socket))
+    socket.on('close', () => {
+      localSockets.delete(socket)
+      localAskedAt.delete(socket)
+    })
     // Talking to MERV is activity; the idle lock counts from the last of it.
     socket.on('message', () => lock.touch())
   }
@@ -1891,6 +1934,8 @@ wss.on('connection', (socket, req) => {
     }
 
     if (msg.type === 'ask' && typeof msg.text === 'string') {
+      if (isPhone) phoneAsked()
+      else localAsked(socket)
       /**
        * Queued behind any interrupt that is still settling.
        *

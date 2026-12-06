@@ -2150,3 +2150,18 @@ kbd {
   transform-origin: left;
   transition: transform 60ms linear;
 }
+
+.lock-check {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  font-size: 0.85rem;
+  opacity: 0.85;
+  cursor: pointer;
+  text-align: left;
+}
+.lock-check input {
+  accent-color: currentColor;
+  width: 1.1em;
+  height: 1.1em;
+}

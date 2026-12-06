@@ -27,6 +27,13 @@ export const CODE_MAX = 64
 export const FACE_MATCH = 0.55
 /** Cosine threshold for WavLM speaker embeddings (the model card's 0.86). */
 export const VOICE_MATCH = 0.86
+/**
+ * Looser: is this the owner talking, for ignoring other voices in the room.
+ * Everyday speech is shorter and noisier than the setup samples, and ignoring
+ * the owner is worse than letting a stranger's sentence through, which still
+ * cannot unlock anything.
+ */
+export const VOICE_OWNER = 0.7
 const SAMPLES = 5
 const FACE_DIM = [512, 2048]
 const VOICE_DIM = [128, 2048]
@@ -164,6 +171,8 @@ export function makeLock({ file, idleMs = 10 * 60_000, now = () => Date.now() })
         voice: data.voice.length > 0,
         retryInMs: retryIn(),
         idleMinutes: Math.round(idleMs / 60_000),
+        // Only answer the voice that was set up (src/lib/voicegate.ts).
+        voiceOnly: data.voiceOnly !== false,
       }
     },
 
@@ -231,6 +240,25 @@ export function makeLock({ file, idleMs = 10 * 60_000, now = () => Date.now() })
       save()
       lastActive = now()
       return { ok: true, samples: data[kind].length }
+    },
+
+    /**
+     * How much this sounds like the owner, 0..1, or null with no voice set up.
+     * Opens nothing and counts no failures: it is for ignoring other people,
+     * not for getting in. Only while unlocked.
+     */
+    voiceScore(sample) {
+      if (!enabled() || isLocked() || !data.voice.length) return null
+      const v = vector(sample, VOICE_DIM)
+      if (!v) return null
+      return Math.max(...data.voice.filter((k) => k.length === v.length).map((k) => cosine(k, v)), 0)
+    },
+
+    setPrefs({ voiceOnly } = {}) {
+      if (!enabled() || isLocked()) return { ok: false, error: 'Unlock first.' }
+      if (typeof voiceOnly === 'boolean') data.voiceOnly = voiceOnly
+      save()
+      return { ok: true }
     },
 
     forget(kind) {

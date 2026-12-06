@@ -4,6 +4,7 @@ import { getMic } from './audio'
 import { speakingNow, speakingSince } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
+import { fromOwner, warmVoiceGate } from './voicegate'
 
 /**
  * The voice loop.
@@ -416,6 +417,7 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
       }
     })
   }
+  warmVoiceGate()
   return startSegmentVoice(h, engine === 'local' ? transcribeLocally : transcribeWithScribe)
 }
 
@@ -512,6 +514,9 @@ async function startSegmentVoice(
     const mode = h.mode()
     if (mode === 'deaf') return
     const t0 = performance.now()
+    // Whose voice, worked out beside the transcription so it costs no time
+    // unless it is the slower of the two (src/lib/voicegate.ts).
+    const owner = fromOwner(blob)
     try {
       let text: string
       try {
@@ -537,6 +542,13 @@ async function startSegmentVoice(
       // threshold stops most of it at the door; this catches the rest.
       if (isEcho(said, speakingNow())) {
         drop('echo of his own voice')
+        return
+      }
+
+      // Someone else in the room, a TV, a call on speaker.
+      const verdict = await owner
+      if (!verdict.ok) {
+        drop(`another voice (${verdict.score?.toFixed(2)}): "${said.slice(-40)}"`)
         return
       }
 

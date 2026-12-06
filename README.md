@@ -155,6 +155,7 @@ be signed in on this computer.
 | **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
 | **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · **Check for updates** · Open logs folder · Quit |
 | **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
+| **Phone and computer together** | Ask on the phone and the phone answers. The computer hears "Merv" too, but drops the question when the phone asks the same thing within a few seconds |
 | **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
 | **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
@@ -216,6 +217,11 @@ and all three can be changed later from **Lock settings…** in the tray.
   Let desktop apps access your camera**.
 - Switching **Allow actions** or **Phone access** restarts the bridge, which
   locks MERV again.
+- **Only your voice.** Once voice unlock is set up, MERV on this computer
+  ignores speech that doesn't sound like you: other people, the TV, a call on
+  speaker. Very short words (a bare "yes") are let through, because a clip that
+  short is too little to judge. If he starts ignoring you, redo voice unlock somewhere
+  quiet, or turn off **Only answer my voice** in Lock settings.
 
 > Run either the desktop app or `npm start`/`npm run remote`, not both: they
 > share the bridge's port (8787), and the app says so if it's taken. To use MERV
