@@ -829,6 +829,33 @@ function markAsTerminal() {
   )
 }
 
+/**
+ * The Core's dialogs, in front of MERV's window. Opened from the tray with no
+ * window behind them, Windows can put a dialog under everything else, which
+ * looks as if the menu item did nothing.
+ */
+function ask(options) {
+  show()
+  return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+}
+
+/** Chromium's network stack (it resolves tailnet names as the system does), bound. */
+const coreFetch = (url, init) => webNet.fetch(url, init)
+
+/** Run a tray action; say so, rather than nothing, if it fails. */
+function guarded(name, fn) {
+  return async () => {
+    try {
+      await fn()
+    } catch (err) {
+      bridgeLog.write(`[desktop] ${name} failed: ${err?.stack ?? err}\n`)
+      dialog.showErrorBox(`MERV: ${name} failed`, `${err?.message ?? err}\n\nThe details are in ${LOG_DIR}.`)
+    } finally {
+      tray?.setToolTip('MERV')
+    }
+  }
+}
+
 /** Start again with new settings: which MERV this app is is fixed for a run. */
 function relaunch() {
   app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden') })
@@ -840,23 +867,27 @@ function relaunch() {
  * and make this computer a terminal for it.
  */
 async function connectToCore() {
+  bridgeLog.write('[desktop] looking for MERV Core\n')
+  tray?.setToolTip('MERV: looking for MERV Core…')
   const { tailnetPeers, tailnetName } = await phoneModule()
   const here = tailnetName()
   if (here.problem) {
-    await dialog.showMessageBox({
+    await ask({
       type: 'warning',
       message: 'Connecting to MERV Core needs Tailscale on this computer',
       detail: here.problem.join('\n'),
     })
     return
   }
-  const found = await core.findCores(tailnetPeers(), webNet.fetch)
+  const peers = tailnetPeers()
+  const found = await core.findCores(peers, coreFetch)
+  bridgeLog.write(`[desktop] asked ${peers.length} tailnet devices; MERV Core at: ${found.join(', ') || 'none'}\n`)
   const pasted = core.normalizeCoreAddress(clipboard.readText().split(/\s+/)[0])
 
   let address = null
   if (found.length) {
     const buttons = [...found.slice(0, 3).map((a) => `Connect to ${core.coreLabel(a)}`), 'Cancel']
-    const { response } = await dialog.showMessageBox({
+    const { response } = await ask({
       type: 'question',
       message: found.length === 1 ? `Found MERV Core: ${core.coreLabel(found[0])}` : 'Found MERV Core on more than one device',
       detail: found.map((a) => a).join('\n'),
@@ -869,7 +900,7 @@ async function connectToCore() {
     else return
   } else {
     const buttons = pasted ? [`Use ${core.coreLabel(pasted)} (from the clipboard)`, 'Cancel'] : ['OK']
-    const { response } = await dialog.showMessageBox({
+    const { response } = await ask({
       type: 'info',
       message: 'MERV Core was not found on your tailnet',
       detail:
@@ -883,8 +914,8 @@ async function connectToCore() {
       noLink: true,
     })
     if (!pasted || response !== 0) return
-    if (!(await core.probeCore(pasted, webNet.fetch, 8000))) {
-      await dialog.showMessageBox({
+    if (!(await core.probeCore(pasted, coreFetch, 8000))) {
+      await ask({
         type: 'warning',
         message: `MERV Core did not answer at ${pasted}`,
         detail: 'Check the address, that the mini PC is on, and that this computer is signed in to Tailscale.',
@@ -896,7 +927,7 @@ async function connectToCore() {
 
   const local = core.readLocalStores()
   const localCount = core.countStores(local)
-  const { response, checkboxChecked } = await dialog.showMessageBox({
+  const { response, checkboxChecked } = await ask({
     type: 'question',
     message: `Use MERV Core on ${core.coreLabel(address)}?`,
     detail:
@@ -919,7 +950,7 @@ async function connectToCore() {
   if (localCount && checkboxChecked) {
     const r = await core.copyToCore(address, local, fetch)
     bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
-    await dialog.showMessageBox({
+    await ask({
       type: r.ok ? 'info' : 'warning',
       message: r.ok ? 'Copied to MERV Core' : 'Not copied yet',
       detail: r.ok
@@ -936,7 +967,7 @@ async function copyMemoryToCore() {
   const local = core.readLocalStores()
   const n = core.countStores(local)
   if (!n) {
-    await dialog.showMessageBox({
+    await ask({
       type: 'info',
       message: 'Nothing to copy',
       detail: `This computer's own MERV has no memory, tasks or schedule saved (${core.localHome()}).`,
@@ -944,7 +975,7 @@ async function copyMemoryToCore() {
     return
   }
   const counts = `${local.memory.length} memories, ${local.tasks.length} tasks, ${local.schedule.length} events, ${local.workflows.length} workflows`
-  const { response } = await dialog.showMessageBox({
+  const { response } = await ask({
     type: 'question',
     message: `Copy this computer's memory to MERV Core?`,
     detail:
@@ -958,11 +989,11 @@ async function copyMemoryToCore() {
   if (response !== 0) return
   const r = await core.copyToCore(CORE, local, fetch)
   bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
-  await dialog.showMessageBox({ type: r.ok ? 'info' : 'warning', message: r.ok ? 'Copied to MERV Core' : 'Not copied', detail: r.message })
+  await ask({ type: r.ok ? 'info' : 'warning', message: r.ok ? 'Copied to MERV Core' : 'Not copied', detail: r.message })
 }
 
 async function leaveCore() {
-  const { response } = await dialog.showMessageBox({
+  const { response } = await ask({
     type: 'question',
     message: 'Stop using MERV Core?',
     detail:
@@ -1048,8 +1079,8 @@ function refreshTray() {
         ...(CORE
           ? [
               { label: `Using MERV Core on ${core.coreLabel(CORE)}`, enabled: false },
-              { label: "Copy this computer's memory to the Core…", click: () => void copyMemoryToCore() },
-              { label: 'Stop using MERV Core…', click: () => void leaveCore() },
+              { label: "Copy this computer's memory to the Core…", click: guarded('Copy to MERV Core', copyMemoryToCore) },
+              { label: 'Stop using MERV Core…', click: guarded('Stop using MERV Core', leaveCore) },
             ]
           : [
               {
@@ -1059,7 +1090,7 @@ function refreshTray() {
                 click: (item) => void setPhoneAccess(item.checked),
               },
               { label: 'Phone setup…', enabled: Boolean(phone), click: () => void showPhoneSetup() },
-              { label: 'Connect to MERV Core…', click: () => void connectToCore() },
+              { label: 'Connect to MERV Core…', click: guarded('Connect to MERV Core', connectToCore) },
             ]),
         { type: 'separator' },
         updateMenuItem(),
