@@ -92,7 +92,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MERV-Setup.${ext}"
     },
     "linux": {
       "icon": "desktop/icon.png",
