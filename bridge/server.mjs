@@ -20,6 +20,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
+import { ASK_MAX_BYTES, PROMPT_HEADLESS, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
@@ -780,6 +781,53 @@ const handleRequest = async (req, res) => {
   )
     return
 
+  // A spoken question from the phone's lock screen (bridge/ask.mjs). Off unless
+  // MERV_ASK_TOKEN is set, and the token is the gate: a Shortcut sends no
+  // Origin, so nothing above has told this request apart from any other.
+  if (req.url === '/ask' || req.url?.startsWith('/ask?')) {
+    if (!ASK_TOKEN) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      return res.end('Voice from the phone is off. Start MERV with npm run remote.')
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST' })
+      return res.end()
+    }
+    if (!tokenMatches(ASK_TOKEN, req.headers.authorization)) {
+      console.warn('[merv] refused /ask with a missing or wrong token')
+      res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+      return res.end('MERV did not recognise this phone. Check the token in the Shortcut.')
+    }
+    let body = ''
+    for await (const chunk of req) {
+      body += chunk
+      if (body.length > ASK_MAX_BYTES) {
+        req.destroy()
+        res.writeHead(413)
+        return res.end()
+      }
+    }
+    const question = questionFrom(body, req.headers['content-type'])
+    const reply = (code, text) => {
+      res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(text)
+    }
+    if (!question) return reply(400, 'I did not catch a question.')
+    console.log('[merv] question from the phone')
+    // One at a time: two phones, or a retry while the first is still running,
+    // should queue rather than race two agents over the same dashboard.
+    const run = askQueue.then(() => answerHeadless(question))
+    askQueue = run.catch(() => {})
+    try {
+      const answer = await run
+      askMemory.remember(question, answer)
+      return reply(200, answer || 'Done.')
+    } catch (err) {
+      console.error('[merv] /ask failed:', err)
+      return reply(200, 'I could not answer that just now. The bridge reported an error.')
+    }
+  }
+
   if (req.method === 'GET' && req.url === '/health') {
     // The browser reads this once at boot to decide which voice engine to use.
     // Both premium paths ride the same ElevenLabs key, so both flags track it:
@@ -1174,6 +1222,145 @@ const RESULT_FAILURES = {
   default: 'The turn ended without an answer.',
 }
 
+const ASK_TOKEN = process.env.MERV_ASK_TOKEN?.trim() ?? ''
+const askMemory = makeMemory()
+let askQueue = Promise.resolve()
+
+/**
+ * Answer one spoken question with no interface attached. Each question is its
+ * own agent session; askMemory carries the last few exchanges so follow-ups
+ * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
+ * a person standing there with a phone to their ear.
+ */
+async function answerHeadless(question) {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 55_000)
+  // canUseTool needs streaming input, so even one message goes in this way.
+  async function* once() {
+    yield {
+      type: 'user',
+      message: { role: 'user', content: askMemory.context() + question },
+      parent_tool_use_id: null,
+    }
+  }
+  try {
+    const session = query({
+      prompt: once(),
+      options: {
+        // No display, interface, camera, browser or phone tools: every one of
+        // them draws on, or asks, a page that is not open.
+        mcpServers: { ...MCP_SERVERS, merv_dash: dashServer() },
+        systemPrompt: [
+          PROMPT_CORE,
+          `Right now it is ${new Date().toString()}.\n\n`,
+          PROMPT_DASH,
+          PROMPT_TOOLS,
+          PROMPT_HEADLESS,
+        ].join(''),
+        ...baseOptions(),
+        maxTurns: 12,
+        abortController: abort,
+      },
+    })
+    let answer = ''
+    for await (const msg of session) {
+      if (msg.type !== 'result') continue
+      answer =
+        msg.subtype === 'success'
+          ? (msg.result ?? '')
+          : (RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default)
+    }
+    return forSpeech(answer)
+  } catch (err) {
+    if (abort.signal.aborted) return 'That is taking longer than I can hold the line for. Ask me again on the screen.'
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The agent options every MERV session shares, whichever way it is reached:
+ * the browser's socket, or a Shortcut on the phone asking over /ask. Kept in
+ * one place so the policy gate, the settings isolation and the model choice
+ * cannot drift apart between the two.
+ */
+function baseOptions() {
+  return {
+    // Run from MERV's own workspace rather than the home directory. MCP
+    // discovery does not depend on it — settingSources is empty and the
+    // servers are passed in explicitly above — and file tools resolve
+    // relative paths, and get auto-approved, only inside it.
+    cwd: WORKSPACE,
+    // Only the built-ins MERV uses. Everything else is not merely denied
+    // but absent from the model's context. See builtinTools in policy.mjs.
+    tools: builtinTools(ALLOW_WRITES),
+    hooks: { PreToolUse: [{ hooks: [enforcePolicy] }] },
+    // No filesystem settings at all. Left to its default the SDK loads
+    // ~/.claude/settings.json and settings.local.json exactly as the CLI
+    // does — which on a working machine means a bypassPermissions default
+    // and a pile of allow-rules for Bash. Allow-rules are matched before the
+    // permission callback, so decideTool below would never even be asked
+    // about the tools it most needs to refuse. Empty makes this bridge the
+    // only authority. It also stops the global CLAUDE.md riding along on
+    // every voice turn, carrying instructions written for a coding agent
+    // into a conversation that is meant to be two sentences long.
+    //
+    // The cost is that MCP servers stop being discovered too, which is why
+    // mcpServers above passes them in by hand.
+    settingSources: [],
+    strictMcpConfig: !ACCOUNT_CONNECTORS,
+    // Stated explicitly, and it has to be.
+    //
+    // With no `model` here the SDK falls back to its own default, which on
+    // this machine resolved to claude-opus-4-8[1m] — not what src/config.ts
+    // declares for the browser-direct path, and not anything anyone chose.
+    // Normally your own `/model` preference would decide, but that lives in
+    // the settings files `settingSources: []` deliberately stops loading, so
+    // without this line nothing in the project has a say at all.
+    model: MODEL,
+    effort: EFFORT,
+    maxTurns: 24,
+    // Nothing resumes a MERV session — every socket starts a new one — so
+    // the transcript the SDK writes by default is only ever a record: every
+    // question, every tool result (a page MERV read, a mail it opened, a
+    // camera frame as base64) in ~/.claude/projects, beside your own Claude
+    // Code history and listed by `claude --resume`. Off unless asked for.
+    persistSession: process.env.MERV_KEEP_TRANSCRIPTS === '1',
+    // Run the agent through something else — typically a sandbox wrapper
+    // (bubblewrap, firejail, sandbox-exec) that execs the real CLI with the
+    // arguments it was given. The SDK's bundled CLI is used when unset.
+    ...(process.env.MERV_CLAUDE_EXECUTABLE
+      ? { pathToClaudeCodeExecutable: process.env.MERV_CLAUDE_EXECUTABLE }
+      : {}),
+    permissionMode: 'default',
+    // Signature is (toolName, input, options) and it must return a
+    // PermissionResult object. Returning a bare boolean silently denies
+    // everything, with the tool name arriving undefined.
+    //
+    // Worth knowing: this is the second gate, not the first. Calls the CLI
+    // has already settled never arrive here — its own classifier waves
+    // through a `Bash: cat file` or a Read inside the working directory
+    // without asking. The PreToolUse hook above is what sees those; this
+    // stays so that anything the CLI does ask about is still decided here.
+    canUseTool: async (toolName) => {
+      const ok = decideTool(toolName)
+      console.log(`[merv] tool ${toolName} -> ${ok ? 'allow' : 'deny'}`)
+      return ok
+        ? { behavior: 'allow' }
+        : {
+            behavior: 'deny',
+            // Every word of this can end up spoken, so it carries no command
+            // to read out — the persona is forbidden from saying one aloud.
+            message:
+              'Blocked: MERV is running in read-only mode and cannot take' +
+              ' actions that change anything. Tell the user this action is' +
+              ' unavailable until they enable write access on the machine.',
+          }
+    },
+  }
+}
+
 wss.on('connection', (socket) => {
   noteSession(1)
   console.log('[merv] client connected')
@@ -1387,81 +1574,11 @@ wss.on('connection', (socket) => {
       // of input tokens on every turn. Replacing it makes the persona stick,
       // keeps answers short enough to speak, and cuts cost per turn.
       systemPrompt: SYSTEM_PROMPT(),
-      // Run from MERV's own workspace rather than the home directory. MCP
-      // discovery does not depend on it — settingSources is empty and the
-      // servers are passed in explicitly above — and file tools resolve
-      // relative paths, and get auto-approved, only inside it.
-      cwd: WORKSPACE,
-      // Only the built-ins MERV uses. Everything else is not merely denied
-      // but absent from the model's context. See builtinTools in policy.mjs.
-      tools: builtinTools(ALLOW_WRITES),
-      hooks: { PreToolUse: [{ hooks: [enforcePolicy] }] },
-      // No filesystem settings at all. Left to its default the SDK loads
-      // ~/.claude/settings.json and settings.local.json exactly as the CLI
-      // does — which on a working machine means a bypassPermissions default
-      // and a pile of allow-rules for Bash. Allow-rules are matched before the
-      // permission callback, so decideTool below would never even be asked
-      // about the tools it most needs to refuse. Empty makes this bridge the
-      // only authority. It also stops the global CLAUDE.md riding along on
-      // every voice turn, carrying instructions written for a coding agent
-      // into a conversation that is meant to be two sentences long.
-      //
-      // The cost is that MCP servers stop being discovered too, which is why
-      // mcpServers above passes them in by hand.
-      settingSources: [],
-      strictMcpConfig: !ACCOUNT_CONNECTORS,
-      // Stated explicitly, and it has to be.
-      //
-      // With no `model` here the SDK falls back to its own default, which on
-      // this machine resolved to claude-opus-4-8[1m] — not what src/config.ts
-      // declares for the browser-direct path, and not anything anyone chose.
-      // Normally your own `/model` preference would decide, but that lives in
-      // the settings files `settingSources: []` deliberately stops loading, so
-      // without this line nothing in the project has a say at all.
-      model: MODEL,
-      effort: EFFORT,
-      maxTurns: 24,
-      // Nothing resumes a MERV session — every socket starts a new one — so
-      // the transcript the SDK writes by default is only ever a record: every
-      // question, every tool result (a page MERV read, a mail it opened, a
-      // camera frame as base64) in ~/.claude/projects, beside your own Claude
-      // Code history and listed by `claude --resume`. Off unless asked for.
-      persistSession: process.env.MERV_KEEP_TRANSCRIPTS === '1',
-      // Run the agent through something else — typically a sandbox wrapper
-      // (bubblewrap, firejail, sandbox-exec) that execs the real CLI with the
-      // arguments it was given. The SDK's bundled CLI is used when unset.
-      ...(process.env.MERV_CLAUDE_EXECUTABLE
-        ? { pathToClaudeCodeExecutable: process.env.MERV_CLAUDE_EXECUTABLE }
-        : {}),
-      permissionMode: 'default',
+      ...baseOptions(),
       // Without this the SDK only emits whole assistant messages, and MERV
       // would sit silent until the entire answer was written. Partial events
       // are what let speech start on the first finished sentence.
       includePartialMessages: true,
-      // Signature is (toolName, input, options) and it must return a
-      // PermissionResult object. Returning a bare boolean silently denies
-      // everything, with the tool name arriving undefined.
-      //
-      // Worth knowing: this is the second gate, not the first. Calls the CLI
-      // has already settled never arrive here — its own classifier waves
-      // through a `Bash: cat file` or a Read inside the working directory
-      // without asking. The PreToolUse hook above is what sees those; this
-      // stays so that anything the CLI does ask about is still decided here.
-      canUseTool: async (toolName) => {
-        const ok = decideTool(toolName)
-        console.log(`[merv] tool ${toolName} -> ${ok ? 'allow' : 'deny'}`)
-        return ok
-          ? { behavior: 'allow' }
-          : {
-              behavior: 'deny',
-              // Every word of this can end up spoken, so it carries no command
-              // to read out — the persona is forbidden from saying one aloud.
-              message:
-                'Blocked: MERV is running in read-only mode and cannot take' +
-                ' actions that change anything. Tell the user this action is' +
-                ' unavailable until they enable write access on the machine.',
-            }
-      },
     },
   })
 

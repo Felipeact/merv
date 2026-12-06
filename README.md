@@ -217,6 +217,45 @@ Then pick how to trigger it (any or all):
 To stop the microphone prompt every time: in Safari, on MERV's page, tap
 **aA** → Website Settings → Microphone → **Allow**.
 
+### iPhone: "Hello Merv" with the screen off
+
+Only Siri is allowed to keep listening for a wake word while an iPhone is locked
+or in another app, so no app or web page can do that itself. iOS 18's **Vocal
+Shortcuts** can: you train a phrase of your own, and saying it runs a Shortcut.
+The Shortcut below listens for your question, sends it to MERV on your computer,
+and reads the answer aloud, much like talking to Siri. Siri itself can stay off.
+
+`npm run remote` prints the two things you need, the **URL** (ending in
+`/bridge/ask`) and a **Token**. The token is created once and kept in
+`~/.merv/ask-token`; delete that file to issue a new one.
+
+**1. Build the Shortcut** (Shortcuts app → **+**, name it **Hello Merv**):
+
+| # | Action | Settings |
+|---|---|---|
+| 1 | **Dictate Text** | Stop Listening: *After Pause* |
+| 2 | **Get Contents of URL** | URL: the printed URL · Method: **POST** · Headers: `Authorization` = `Bearer <token>` · Request Body: **JSON**, key `text` = *Dictated Text* |
+| 3 | **Speak Text** | *Contents of URL* |
+
+**2. Give it your phrase:** Settings → Accessibility → **Vocal Shortcuts** →
+Set Up → choose the **Hello Merv** Shortcut → say "Hello Merv" three times.
+
+Now say **"Hello Merv"**, wait for the dictation chime, and ask. MERV remembers
+the last few minutes, so *"and tomorrow?"* after *"what's the weather?"* works.
+Answers are kept to a sentence or two. Anything that needs a screen (panels,
+the camera, your browser) isn't available this way, but tasks, the schedule,
+memory, search and your MCP tools all are.
+
+**How it works:** the Shortcut POSTs to `/ask` on the bridge, through the same
+private Tailscale address as the app. `/ask` doesn't exist unless
+`MERV_ASK_TOKEN` is set (`npm run remote` sets it), and every request must carry
+the token. Each question runs as its own agent session, with the same tool
+policy as the app, including the `--writes` gate.
+
+> If Vocal Shortcuts doesn't respond while the phone is locked on your iOS
+> version, the same Shortcut also runs from Back Tap, Control Center or the
+> Lock Screen. If you turn Siri back on, saying "Siri, Hello Merv" runs it too.
+
 ### Let MERV run your Shortcuts
 
 iOS doesn't let apps control each other, but MERV can run your **Apple
@@ -402,6 +441,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `MERV_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
 | `MERV_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
 | `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface`, `phone` |
+| `MERV_ASK_TOKEN` | none (`npm run remote` makes one) | Turns on `/ask` for the screen-off Shortcut; requests must send `Authorization: Bearer <token>` |
 | `MERV_SHORTCUTS` | none | Your Apple Shortcuts, `Name` or `Name: what it does`, separated by `;`. Needs writes |
 | `MERV_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
 | `MERV_PUBLIC_HOSTS` | `.ts.net` | Extra names the interface server answers to (Vite's host check); `npm run remote -- --host` sets it |
@@ -529,6 +569,8 @@ The bridge's defences live in `bridge/server.mjs` and `bridge/policy.mjs`:
   loopback behind the interface server's `/bridge` proxy, the tailnet address
   is added to the origin allowlist explicitly, and Tailscale `serve` (not
   `funnel`) limits who can reach it to your own devices.
+- `/ask`, the one entry point a Shortcut can use without a browser Origin, is
+  absent unless `MERV_ASK_TOKEN` is set, and checks the token in constant time.
 - `/file`, `/img` and `/media` validate the scheme, confine to allowed roots,
   resolve the real path, and refuse private and loopback addresses (SSRF guard).
 - The tool gate (`decideTool`) is default-deny for effectful MCP tools.

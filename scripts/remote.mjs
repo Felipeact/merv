@@ -27,7 +27,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import process from 'node:process'
 import { run, vendorWasm } from './procs.mjs'
 
@@ -114,7 +117,32 @@ if (!dev) {
 // The bridge trusts localhost by default; the remote address has to be named.
 // Anything already in MERV_ALLOWED_ORIGINS is kept.
 const allowed = [process.env.MERV_ALLOWED_ORIGINS, origin].filter(Boolean).join(',')
-const bridgeEnv = { MERV_ALLOWED_ORIGINS: allowed }
+/**
+ * The phone's key to /ask, the endpoint a Shortcut uses to talk to MERV with
+ * the screen off (bridge/ask.mjs). Made once and kept, so the Shortcut set up
+ * today still works tomorrow; delete the file to issue a new one.
+ */
+function askToken() {
+  if (process.env.MERV_ASK_TOKEN?.trim()) return process.env.MERV_ASK_TOKEN.trim()
+  const home = process.env.MERV_HOME?.trim() || join(homedir(), '.merv')
+  const file = join(home, 'ask-token')
+  if (existsSync(file)) {
+    const saved = readFileSync(file, 'utf8').trim()
+    if (saved) return saved
+  }
+  mkdirSync(home, { recursive: true })
+  const token = randomBytes(24).toString('base64url')
+  writeFileSync(file, token + '\n', { mode: 0o600 })
+  try {
+    chmodSync(file, 0o600)
+  } catch {
+    /* Windows: no POSIX modes; the file sits in the user's own profile */
+  }
+  return token
+}
+const token = askToken()
+
+const bridgeEnv = { MERV_ALLOWED_ORIGINS: allowed, MERV_ASK_TOKEN: token }
 if (writes) bridgeEnv.MERV_ALLOW_WRITES = '1'
 
 console.log('\nM.E.R.V. starting for remote use.\n')
@@ -143,6 +171,11 @@ console.log(
   [
     '',
     `  Open on your phone:  \x1b[1m${origin}\x1b[0m`,
+    `  Tap-to-talk link:     ${origin}/?listen`,
+    '',
+    '  "Hello Merv" with the screen off (README → iPhone: Hello Merv, screen off):',
+    `    URL    ${origin}/bridge/ask`,
+    `    Token  ${token}`,
     '',
     '  The phone must be signed in to the same Tailscale network.',
     '  To install it as an app: Safari → Share → Add to Home Screen,',
