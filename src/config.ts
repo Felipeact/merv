@@ -91,8 +91,8 @@ export const QUICK_LISTEN =
  * Power on at load, with no click: the desktop app's way in. Browsers refuse
  * audio before a gesture, but the desktop app lifts that rule for its own page
  * (desktop/main.cjs), so MERV can start with the computer, hidden in the tray,
- * already waiting for his name. Skips the boot show too: a fanfare from a
- * window nobody opened is the last thing anyone wants at login.
+ * already waiting for his name. At login it adds `quiet` (QUIET_START): a
+ * fanfare from a window nobody opened is the last thing anyone wants.
  */
 export const AUTOSTART =
   typeof location !== 'undefined' && new URLSearchParams(location.search).has('autostart')
@@ -101,8 +101,15 @@ export const AUTOSTART =
 export const IS_DESKTOP_APP =
   typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent)
 
-/** Either way in skips the boot sequence and its music. */
-export const QUICK_BOOT = QUICK_LISTEN || AUTOSTART
+/**
+ * The desktop app started hidden at login (?autostart&quiet): no boot show, no
+ * music. Opened by hand it plays the full sequence like the browser does.
+ */
+export const QUIET_START =
+  AUTOSTART && typeof location !== 'undefined' && new URLSearchParams(location.search).has('quiet')
+
+/** Tap-to-talk and a quiet login start skip the boot sequence and its music. */
+export const QUICK_BOOT = QUICK_LISTEN || QUIET_START
 
 /**
  * The bridge's address when nothing is configured.

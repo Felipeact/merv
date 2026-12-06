@@ -395,7 +395,9 @@ function createWindow(hidden) {
     return { action: 'deny' }
   })
 
-  void win.loadURL(`${origin}/?autostart`)
+  // Opened by you: the full start-up show. Started hidden at login: quiet, so
+  // nothing plays from a window nobody opened.
+  void win.loadURL(`${origin}/?autostart${hidden ? '&quiet' : ''}`)
 }
 
 function show() {

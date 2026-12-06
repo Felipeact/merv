@@ -18,7 +18,7 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { AUTOSTART, IS_DESKTOP_APP, QUICK_BOOT, QUICK_LISTEN, TTS_ENGINE } from './config'
+import { AUTOSTART, IS_DESKTOP_APP, QUICK_BOOT, QUICK_LISTEN, QUIET_START, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -367,7 +367,7 @@ export default function App() {
     music.enable()
     if (!QUICK_BOOT) music.playBoot()
     // No ambient bed from a window that opened itself at login.
-    if (!AUTOSTART) music.startAmbient()
+    if (!QUIET_START) music.startAmbient()
 
     s.setPhase('boot')
 
