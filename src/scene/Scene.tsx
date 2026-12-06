@@ -1,5 +1,5 @@
-import { useMemo } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
+import { useEffect, useMemo, useState } from 'react'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import {
   EffectComposer,
   Bloom,
@@ -13,6 +13,8 @@ import { Core } from './Core'
 import { Particles } from './Particles'
 import { Orbits } from './Orbits'
 import { useStore, phaseColor, accentFor, type Phase } from '../store'
+import { IS_DESKTOP_APP } from '../config'
+import { desktop, watchWindowShown } from '../lib/desktop'
 
 /** Rings spin harder while MERV is working — reads as effort. */
 const spinFor: Record<Phase, number> = {
@@ -192,16 +194,59 @@ function Rig() {
   )
 }
 
+/** Whether anyone can see the page. Hidden in the tray, minimised, or a
+ *  background tab: there is nothing to draw for. */
+function useVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
+  useEffect(() => {
+    const on = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', on)
+    // The desktop app says it itself: there the page always reports visible.
+    const stop = desktop ? watchWindowShown(setVisible) : () => {}
+    return () => {
+      document.removeEventListener('visibilitychange', on)
+      stop()
+    }
+  }, [])
+  return visible
+}
+
+/**
+ * The desktop app draws at 30 frames a second rather than the screen's 60 or
+ * more. The scene is slow glows and drifting particles, so it looks the same,
+ * and it halves the work. That matters because MERV's speech recognition runs
+ * on the same machine, often on the same graphics chip, and a dashboard that
+ * left no room for it was what made the whole app lag.
+ */
+const DESKTOP_FPS = 30
+
+function Pace({ fps }: { fps: number }) {
+  const invalidate = useThree((s) => s.invalidate)
+  useEffect(() => {
+    const t = setInterval(() => invalidate(), 1000 / fps)
+    return () => clearInterval(t)
+  }, [fps, invalidate])
+  return null
+}
+
 /** `embedded` sizes the canvas to its parent (the dashboard's core panel)
  *  instead of the whole window. */
 export function Scene({ embedded = false }: { embedded?: boolean }) {
+  const visible = useVisible()
+  const paced = IS_DESKTOP_APP
   return (
     <Canvas
       className={embedded ? 'scene-embed' : 'scene'}
       camera={{ position: [0, 0, 6.2], fov: 45 }}
       gl={{ antialias: true, alpha: true }}
-      dpr={[1, 2]}
+      // Retina-sharp is wasted under bloom and noise; 1.5 is plenty, and the
+      // dashboard's small panel needs no more than 1.
+      dpr={embedded ? 1 : [1, 1.5]}
+      // The desktop app keeps running with its window hidden (it listens for
+      // his name from the tray), and without this it kept drawing too.
+      frameloop={!visible ? 'never' : paced ? 'demand' : 'always'}
     >
+      {visible && paced && <Pace fps={DESKTOP_FPS} />}
       <Rig />
       {/*
         multisampling={0} on purpose. The default is 8, which allocates a

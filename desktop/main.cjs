@@ -507,6 +507,14 @@ function createWindow(hidden) {
     return { action: 'deny' }
   })
 
+  // The page draws MERV's 3D core; it stops while nobody can see it.
+  const shown = (on) => () => win?.webContents.send('window:shown', on)
+  win.on('hide', shown(false))
+  win.on('minimize', shown(false))
+  win.on('show', shown(true))
+  win.on('restore', shown(true))
+  win.webContents.on('did-finish-load', () => win?.webContents.send('window:shown', win.isVisible() && !win.isMinimized()))
+
   // A reload (the lock does one) starts a new page, which says when it listens.
   win.webContents.on('did-start-loading', () => (pageTakesOffers = false))
 
