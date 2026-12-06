@@ -752,15 +752,23 @@ const http = await import('node:http')
 const LOCK_IDLE_MIN = Number(process.env.MERV_LOCK_IDLE_MIN) || 10
 // The desktop app's message channel, when it started us (desktop/main.cjs).
 const DESKTOP = desktopLink()
+/** Running as MERV Core (scripts/core.mjs), the always-on server. */
+const IS_CORE = process.env.MERV_CORE === '1'
 const lock = makeLock({ file: join(MERV_HOME, 'lock.json'), idleMs: LOCK_IDLE_MIN * 60_000 })
 
 /**
  * The phone, which the lock does not cover: a page from the tailnet address
  * (its https origin is named in MERV_ALLOWED_ORIGINS), or a request that came
  * through our own phone proxy, which marks what it forwards for the tailnet
- * name (desktop/main.cjs, vite.config.ts). Everything else is this computer.
+ * name (desktop/main.cjs, vite.config.ts). Everything else is this computer,
+ * and on MERV Core, a desktop app connected to it as a terminal.
  */
 function fromPhone(req) {
+  // On MERV Core every page arrives under the tailnet name, so the desktop app
+  // says it is a terminal (desktop/main.cjs adds this header to what its window
+  // sends to the Core): the lock covers it, as it covers the screen it sits
+  // in front of. Saying so only ever adds the lock, never lifts it.
+  if (IS_CORE && req.headers['x-merv-terminal'] === 'desktop') return false
   const origin = req.headers.origin
   if (origin && origin.startsWith('https://') && EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
   return req.headers['x-merv-remote'] === '1'
@@ -959,7 +967,7 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
+    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, ...(IS_CORE ? { core: true } : {}) }))
   }
 
   // Serve local image files to the page. Screenshots and generated art land on

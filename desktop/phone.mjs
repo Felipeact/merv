@@ -111,3 +111,23 @@ export function phoneAddresses(name) {
     ask: `${origin}/bridge/ask?format=json`,
   }
 }
+
+/**
+ * The tailnet names of the other devices that are online, for finding MERV
+ * Core (desktop/core.cjs). Empty when Tailscale is missing or not signed in.
+ * @returns {string[]}
+ */
+export function tailnetPeers() {
+  const bin = findTailscale()
+  if (!bin) return []
+  const st = spawnSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10_000 })
+  let status
+  try {
+    status = JSON.parse(st.stdout)
+  } catch {
+    return []
+  }
+  return Object.values(status.Peer ?? {})
+    .filter((p) => p?.Online && p.DNSName)
+    .map((p) => String(p.DNSName).replace(/\.$/, ''))
+}

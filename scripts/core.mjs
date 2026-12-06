@@ -55,6 +55,9 @@ const token = askToken()
 const bridgeEnv = {
   MERV_ALLOWED_ORIGINS: [process.env.MERV_ALLOWED_ORIGINS, origin].filter(Boolean).join(','),
   MERV_ASK_TOKEN: token,
+  // Says "Core" in /health, so desktop apps can find it, and lets desktop
+  // terminals have the lock (bridge/server.mjs, fromPhone).
+  MERV_CORE: '1',
 }
 
 console.log(`MERV Core starting as ${origin}`)

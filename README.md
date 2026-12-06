@@ -235,7 +235,9 @@ and all three can be changed later from **Lock settings…** in the tray.
 To have one MERV that is always on, like a home server, with your phone and
 other devices as ways of talking to it, run **MERV Core** on a small mini PC.
 A single installer sets it up as a background service that starts at boot,
-restarts itself and updates every night. See **[core/README.md](core/README.md)**.
+restarts itself and updates every night. Your PC's desktop app can then become
+a terminal for it (tray → **Connect to MERV Core…**): the same MERV and memory
+as on your phone. See **[core/README.md](core/README.md)**.
 
 ## Use it from your phone, anywhere
 

@@ -6,7 +6,7 @@ import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
 import { LockScreen } from './ui/LockScreen'
 import { useLockGate } from './ui/useLockGate'
-import { desktop } from './lib/desktop'
+import { desktop, TERMINAL } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
@@ -63,6 +63,9 @@ const AWAIT_SPEECH_MS = 14000
  *  again to continue a thought. */
 const FOLLOW_UP_MS = 11000
 
+/** A yes to MERV's question, in the words people use for one. */
+const SAID_YES = /^\W*(yes|yeah|yep|yup|sure|ok(ay)?|please|go ahead|do it|install( it)?|sim|pode|claro)\b/i
+
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
 const newId = () =>
@@ -96,6 +99,8 @@ export default function App() {
   // Set when MERV has just asked whether to install an update, so the reply
   // ("yes", "not now") reaches the brain with what it answers.
   const updateNote = useRef<string | null>(null)
+  /** As a terminal: the version just offered, so a yes installs it here. */
+  const updateAsked = useRef<string | null>(null)
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -163,7 +168,22 @@ export default function App() {
     try {
       const note = updateNote.current
       updateNote.current = null
-      const { text } = await ask(note ? `${note}\n\n${said}` : said, history.current, {
+      const offered = updateAsked.current
+      updateAsked.current = null
+      // As a terminal, a yes to the update is answered here: the brain is on
+      // MERV Core and can't install this computer's app.
+      const answer: typeof ask =
+        offered && desktop && SAID_YES.test(said)
+          ? async (_q, _h, handlers) => {
+              const r = await desktop!.installUpdate()
+              const text = r.ok
+                ? `Installing version ${r.version ?? offered}. I'll be back in about a minute.`
+                : `I couldn't install it. ${r.error ?? ''}`.trim()
+              handlers.onText(text)
+              return { text, tools: [] }
+            }
+          : ask
+      const { text } = await answer(note ? `${note}\n\n${said}` : said, history.current, {
         onText: (delta) => {
           if (stale()) return
           if (!started) {
@@ -634,10 +654,14 @@ export default function App() {
       spk.say(`A new version of MERV is ready, ${version}. Shall I install it now? I'll be gone for about a minute while I restart.`)
       void spk.end()
       listen(AWAIT_SPEECH_MS)
-      updateNote.current =
-        `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
-        'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
-        'and that they can ask you about updates any time.]'
+      updateNote.current = TERMINAL
+        ? `[Not said by the user: you just asked them whether to install the MERV app update to version ${version} ` +
+          'on this computer, and they did not say yes. If they said no or later, say you will ask again tomorrow, ' +
+          'and that they can also install it from the tray menu.]'
+        : `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
+          'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
+          'and that they can ask you about updates any time.]'
+      if (TERMINAL) updateAsked.current = version
     }
 
     const unsub = store.subscribe((s, prev) => {
@@ -646,6 +670,7 @@ export default function App() {
       if (s.phase === 'dormant') {
         // The question went unanswered; a later "yes" is not about it.
         updateNote.current = null
+        updateAsked.current = null
         if (pending) clearTimeout(pending)
         pending = setTimeout(offer, 1500)
       }

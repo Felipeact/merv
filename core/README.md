@@ -4,7 +4,7 @@ MERV Core runs MERV on a small always-on machine, such as a mini PC beside your
 router. That machine holds the one brain, the memory, the tasks and your
 Claude sign-in. Everything else connects to it over your private Tailscale
 network: the phone's Home Screen app, the screen-off "Hello Merv" Shortcut,
-and later the desktop app and wearables.
+the desktop app on your PC (as a terminal, below) and, later, wearables.
 
 ```
             MERV Core (mini PC, always on)
@@ -54,6 +54,26 @@ merv-core update      update now
 merv-core login       sign in to Claude again
 merv-core actions on  let MERV run your phone Shortcuts (off by default)
 ```
+
+## Your PC as a terminal
+
+The Windows app can stop being its own MERV and become a window onto the Core:
+the same MERV, with the same memory, as on your phone. The microphone, the
+voice, the camera and the lock stay on the PC; the thinking happens on the Core.
+
+1. Tailscale must be running on the PC, signed in to the same account.
+2. In the MERV tray menu, choose **Connect to MERV Core…**. The app looks for
+   the Core on your tailnet and asks before connecting. If it can't find it,
+   copy the App address from `merv-core info`, then choose it again: the app
+   offers the address on your clipboard.
+3. MERV restarts as a terminal. **Phone access** on the PC turns off (the phone
+   uses the Core now). Set up the lock again (code, face, voice): it is kept on
+   the Core for its terminals, and the phone stays outside it, as before.
+
+If the Core can't be reached, the window says so and MERV comes back by himself
+when it answers. **Stop using MERV Core…** in the tray makes the PC its own MERV
+again. As a terminal, actions run on the mini PC, not the PC, and the app's own
+updates are offered as before: say yes, or use the tray.
 
 ## Security
 
