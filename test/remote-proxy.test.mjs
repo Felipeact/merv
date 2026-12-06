@@ -40,7 +40,9 @@ function start(args, env, ready) {
       reject(new Error(`did not start: ${log}`))
     }, 30_000)
     const onData = (d) => {
-      log += d
+      // Strip colour codes: Vite colours its output where it thinks it may (it
+      // does on Windows CI), and "Local" + reset + ":" no longer reads "Local:".
+      log += String(d).replace(/\x1b\[[0-9;]*m/g, '')
       if (ready.test(log)) {
         clearTimeout(timer)
         resolve(child)
