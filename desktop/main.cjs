@@ -26,6 +26,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  clipboard,
   Tray,
   dialog,
   globalShortcut,
@@ -57,7 +58,7 @@ if (!app.requestSingleInstanceLock()) {
 /* ------------------------------------------------------------- settings */
 
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
-const DEFAULTS = { writes: false, startAtLogin: false }
+const DEFAULTS = { writes: false, startAtLogin: false, phone: false }
 
 function readSettings() {
   try {
@@ -148,6 +149,12 @@ async function serveInterface() {
   const port = await freePort(4180, 4199)
   const root = path.resolve(DIST)
   const server = http.createServer((req, res) => {
+    if (!hostAllowed(req.headers.host)) {
+      res.writeHead(403)
+      return res.end()
+    }
+    const bridgePath = toBridgePath(req.url)
+    if (bridgePath !== null) return proxyHttp(req, res, bridgePath)
     let rel
     try {
       rel = decodeURIComponent(new URL(req.url, 'http://x').pathname)
@@ -169,8 +176,86 @@ async function serveInterface() {
     })
     fs.createReadStream(file).pipe(res)
   })
+  server.on('upgrade', (req, socket, head) => {
+    const bridgePath = toBridgePath(req.url)
+    if (!hostAllowed(req.headers.host) || bridgePath === null) return socket.destroy()
+    proxyUpgrade(req, socket, head, bridgePath)
+  })
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve))
-  return { origin: `http://localhost:${port}`, server }
+  return { origin: `http://localhost:${port}`, port, server }
+}
+
+/* ------------------------------------------------------------- /bridge, for the phone */
+
+/**
+ * The phone reaches the bridge through this server, at /bridge, the same way
+ * Vite does it for `npm run remote` (vite.config.ts): the bridge stays on
+ * loopback, and the page and the bridge share one https:// address that
+ * Tailscale provides. On this computer the page still talks to the bridge
+ * directly; this route is only what the phone uses.
+ */
+const BRIDGE_PORT = Number(process.env.MERV_BRIDGE_PORT) || 8787
+const LOCAL_NAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
+/** This computer's tailnet name while Phone access is on; '' otherwise. */
+let publicName = ''
+
+/**
+ * Which names this server answers to: loopback, and the tailnet name while
+ * phone access is on. Not decoration. The /bridge route forwards requests
+ * that carry no Origin (an image, a GET for a file) and the bridge serves
+ * those; without this check, a web page that re-points its own domain at
+ * 127.0.0.1 (DNS rebinding) could read through it.
+ */
+function hostAllowed(host) {
+  let name
+  try {
+    name = new URL(`http://${host}`).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  return LOCAL_NAMES.has(name) || (publicName !== '' && name === publicName)
+}
+
+/** '/bridge/health?x' -> '/health?x'; null for anything that isn't /bridge. */
+function toBridgePath(url = '/') {
+  const m = /^\/bridge(?=[/?]|$)(.*)$/.exec(url)
+  if (!m) return null
+  return m[1].startsWith('/') ? m[1] : `/${m[1]}`
+}
+
+/** Headers for the bridge: everything as sent, except Host, which it checks. */
+function forwardHeaders(req) {
+  const headers = { ...req.headers, host: `127.0.0.1:${BRIDGE_PORT}` }
+  return headers
+}
+
+function proxyHttp(req, res, path) {
+  const up = http.request(
+    { host: '127.0.0.1', port: BRIDGE_PORT, method: req.method, path, headers: forwardHeaders(req) },
+    (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers)
+      answer.pipe(res)
+    },
+  )
+  up.on('error', () => {
+    if (!res.headersSent) res.writeHead(502)
+    res.end()
+  })
+  req.pipe(up)
+}
+
+function proxyUpgrade(req, socket, head, path) {
+  const up = net.connect(BRIDGE_PORT, '127.0.0.1', () => {
+    const lines = [`${req.method} ${path} HTTP/1.1`]
+    for (const [k, v] of Object.entries(forwardHeaders(req))) {
+      for (const one of Array.isArray(v) ? v : [v]) lines.push(`${k}: ${one}`)
+    }
+    up.write(lines.join('\r\n') + '\r\n\r\n')
+    if (head?.length) up.write(head)
+    socket.pipe(up).pipe(socket)
+  })
+  up.on('error', () => socket.destroy())
+  socket.on('error', () => up.destroy())
 }
 
 /* ------------------------------------------------------------- bridge */
@@ -191,7 +276,12 @@ function startBridge(origin) {
         ELECTRON_RUN_AS_NODE: '1',
         // The page is served on our own port; name it rather than relying on
         // the bridge's built-in range, so a changed range can't break this.
-        MERV_ALLOWED_ORIGINS: [process.env.MERV_ALLOWED_ORIGINS, origin].filter(Boolean).join(','),
+        MERV_ALLOWED_ORIGINS: [process.env.MERV_ALLOWED_ORIGINS, origin, phone?.addresses.origin]
+          .filter(Boolean)
+          .join(','),
+        // The screen-off "Hello Merv" endpoint exists only while phone access
+        // is on (bridge/ask.mjs).
+        ...(phone ? { MERV_ASK_TOKEN: phone.token } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -374,14 +464,150 @@ function openedHidden() {
   return process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin === true
 }
 
+/* ------------------------------------------------------------- phone access */
+
+/**
+ * Phone access: what `npm run remote` does, from the tray. Tailscale gives this
+ * app's interface an https:// address that only your own devices can reach;
+ * the bridge is told to trust that address, and the screen-off "Hello Merv"
+ * endpoint (/ask) is switched on with the phone's token.
+ *
+ * `tailscale serve` runs as a child of this app, in the foreground, so it ends
+ * when phone access is switched off or MERV quits, and leaves nothing behind in
+ * your Tailscale configuration. Never `funnel`: that would be the internet.
+ *
+ * @type {{ bin: string, name: string, token: string,
+ *          addresses: { origin: string, app: string, tapToTalk: string, ask: string } } | null}
+ */
+let phone = null
+let serving = null
+let servePort = 0
+
+async function phoneModule() {
+  return import(require('node:url').pathToFileURL(path.join(__dirname, 'phone.mjs')).href)
+}
+
+async function setPhoneAccess(on, { quiet = false } = {}) {
+  if (on) {
+    const { tailnetName, askToken, phoneAddresses } = await phoneModule()
+    const found = tailnetName()
+    if (found.problem) {
+      saveSettings({ phone: false })
+      refreshTray()
+      if (!quiet) {
+        await dialog.showMessageBox({
+          type: 'warning',
+          message: 'Phone access needs Tailscale',
+          detail: found.problem.join('\n'),
+        })
+      }
+      return
+    }
+    phone = {
+      bin: found.bin,
+      name: found.name,
+      token: askToken(),
+      addresses: phoneAddresses(found.name),
+    }
+    publicName = found.name.toLowerCase()
+    saveSettings({ phone: true })
+    startServe()
+  } else {
+    saveSettings({ phone: false })
+    stopServe()
+    phone = null
+    publicName = ''
+  }
+  // The bridge reads its allowed origins and the /ask token at start.
+  stopBridge()
+  await startBridge(origin)
+  win?.webContents.reload()
+  refreshTray()
+  if (on && phone && !quiet) void showPhoneSetup()
+}
+
+function startServe() {
+  if (!phone || serving) return
+  const child = spawn(phone.bin, ['serve', `http://127.0.0.1:${servePort}`], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  serving = child
+  let tail = ''
+  const note = (d) => {
+    bridgeLog.write(`[tailscale] ${d}`)
+    tail = (tail + d).slice(-2000)
+  }
+  child.stdout.on('data', note)
+  child.stderr.on('data', note)
+  child.on('error', (err) => note(String(err)))
+  child.on('exit', (code) => {
+    if (serving !== child) return
+    serving = null
+    if (quitting || !phone) return
+    // Most often: HTTPS certificates are not switched on for the tailnet, or
+    // on Linux serve needs `tailscale set --operator=$USER` once.
+    void setPhoneAccess(false, { quiet: true })
+    dialog.showErrorBox(
+      'Phone access stopped',
+      `Tailscale could not share MERV (exit ${code}).\n\n${tail.trim().slice(-800)}\n\n` +
+        'Check that HTTPS certificates are on in the Tailscale admin console (DNS page).' +
+        (process.platform === 'linux' ? ' On Linux, run `sudo tailscale set --operator=$USER` once.' : ''),
+    )
+  })
+}
+
+function stopServe() {
+  const child = serving
+  serving = null
+  child?.kill()
+}
+
+/** What to put in the phone, with buttons to copy each piece. */
+async function showPhoneSetup() {
+  if (!phone) return
+  const a = phone.addresses
+  const choices = [
+    ['Copy app link', a.app],
+    ['Copy tap-to-talk link', a.tapToTalk],
+    ['Copy "Hello Merv" URL', a.ask],
+    ['Copy token', phone.token],
+  ]
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: 'info',
+      title: 'MERV on your phone',
+      message: 'MERV is reachable from your phone',
+      detail:
+        `Your phone must be signed in to the same Tailscale account.\n\n` +
+        `App (open in Safari, then Share → Add to Home Screen):\n${a.app}\n\n` +
+        `Tap to talk (for Back Tap or a Lock Screen button):\n${a.tapToTalk}\n\n` +
+        `"Hello Merv" with the screen off. In the Shortcut's Get Contents of URL:\n` +
+        `URL: ${a.ask}\nHeader: Authorization = Bearer <token>\n\n` +
+        `The README's "Hello Merv with the screen off" section has the steps.`,
+      buttons: [...choices.map(([label]) => label), 'Done'],
+      defaultId: choices.length,
+      cancelId: choices.length,
+      noLink: true,
+    })
+    if (response >= choices.length) return
+    clipboard.writeText(choices[response][1])
+  }
+}
+
 /* ------------------------------------------------------------- tray */
 
 function buildTray() {
   const image = nativeImage.createFromPath(ICON).resize({ width: 18, height: 18 })
   tray = new Tray(image)
   tray.setToolTip('MERV')
-  const refresh = () =>
-    tray.setContextMenu(
+  refreshTray()
+  // On Windows and Linux a left click on the tray icon opens the window.
+  tray.on('click', show)
+}
+
+function refreshTray() {
+  if (!tray) return
+  tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: 'Open MERV', click: show },
         { label: `Talk to MERV  (${HOTKEY_LABEL})`, click: talk },
@@ -404,13 +630,18 @@ function buildTray() {
           click: (item) => setStartAtLogin(item.checked),
         },
         { type: 'separator' },
+        {
+          label: 'Phone access (Tailscale)',
+          type: 'checkbox',
+          checked: Boolean(phone),
+          click: (item) => void setPhoneAccess(item.checked),
+        },
+        { label: 'Phone setup…', enabled: Boolean(phone), click: () => void showPhoneSetup() },
+        { type: 'separator' },
         { label: 'Open logs folder', click: () => void shell.openPath(LOG_DIR) },
         { label: 'Quit MERV', click: () => app.quit() },
       ]),
-    )
-  refresh()
-  // On Windows and Linux a left click on the tray icon opens the window.
-  tray.on('click', show)
+  )
 }
 
 /* ------------------------------------------------------------- lifecycle */
@@ -419,6 +650,7 @@ app.on('second-instance', show)
 app.on('activate', show)
 app.on('before-quit', () => {
   quitting = true
+  stopServe()
   stopBridge()
 })
 app.on('will-quit', () => globalShortcut.unregisterAll())
@@ -440,7 +672,30 @@ app.whenReady().then(async () => {
     return app.quit()
   }
   origin = served.origin
+  servePort = served.port
   grantMediaToOurPage()
+
+  // Phone access was on last time: bring it back quietly. Tailscale often
+  // starts after MERV at login, so if it isn't up yet, keep the setting and
+  // look again every half minute for ten minutes, without any dialog.
+  if (settings.phone) {
+    const { tailnetName, askToken, phoneAddresses } = await phoneModule()
+    const found = tailnetName()
+    if (found.problem) {
+      let tries = 0
+      const retry = setInterval(() => {
+        if (phone || !settings.phone || ++tries > 20) return clearInterval(retry)
+        if (!tailnetName().problem) {
+          clearInterval(retry)
+          void setPhoneAccess(true, { quiet: true })
+        }
+      }, 30_000)
+    } else {
+      phone = { bin: found.bin, name: found.name, token: askToken(), addresses: phoneAddresses(found.name) }
+      publicName = found.name.toLowerCase()
+      startServe()
+    }
+  }
 
   await startBridge(origin)
   createWindow(openedHidden())

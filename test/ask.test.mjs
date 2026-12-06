@@ -11,7 +11,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { forSpeech, makeMemory, questionFrom, tokenMatches } from '../bridge/ask.mjs'
+import { askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from '../bridge/ask.mjs'
+import { phoneAddresses } from '../desktop/phone.mjs'
 
 const SERVER = fileURLToPath(new URL('../bridge/server.mjs', import.meta.url))
 const TOKEN = 'test-token-abc123'
@@ -52,6 +53,28 @@ test('follow-ups carry the last few minutes, then forget', () => {
   assert.equal(m.context(), '')
 })
 
+test('a JSON reply always has every key, and a link that opens the Shortcut', () => {
+  assert.deepEqual(askReply({ say: 'Thirty.' }), { say: 'Thirty.', shortcut: '', input: '', url: '' })
+  assert.equal(askReply({}).say, 'Done.')
+  const r = askReply({ say: 'Texting Ana now.', shortcut: 'Text Someone', input: 'Ana, dinner is at 8 & bring wine?' })
+  assert.equal(r.shortcut, 'Text Someone')
+  assert.equal(
+    r.url,
+    'shortcuts://run-shortcut?name=Text%20Someone&input=text&text=Ana%2C%20dinner%20is%20at%208%20%26%20bring%20wine%3F',
+  )
+  assert.equal(new URL(r.url).searchParams.get('text'), 'Ana, dinner is at 8 & bring wine?')
+  assert.equal(askReply({ say: 'Night.', shortcut: 'Goodnight' }).url, 'shortcuts://run-shortcut?name=Goodnight')
+})
+
+test('the phone addresses all hang off the tailnet name', () => {
+  assert.deepEqual(phoneAddresses('box.tail1234.ts.net'), {
+    origin: 'https://box.tail1234.ts.net',
+    app: 'https://box.tail1234.ts.net',
+    tapToTalk: 'https://box.tail1234.ts.net/?listen',
+    ask: 'https://box.tail1234.ts.net/bridge/ask?format=json',
+  })
+})
+
 function startBridge(env) {
   const child = spawn(process.execPath, [SERVER], {
     env: { ...process.env, MERV_BRIDGE_PORT: '0', ...env },
@@ -76,10 +99,10 @@ function startBridge(env) {
   })
 }
 
-function post(port, { method = 'POST', headers = {}, body = '' } = {}) {
+function post(port, { method = 'POST', path = '/ask', headers = {}, body = '' } = {}) {
   return new Promise((resolve, reject) => {
     const req = request(
-      { host: '127.0.0.1', port, path: '/ask', method, headers: { host: 'localhost', ...headers }, timeout: 5000 },
+      { host: '127.0.0.1', port, path, method, headers: { host: 'localhost', ...headers }, timeout: 5000 },
       (res) => {
         let text = ''
         res.on('data', (d) => (text += d))
@@ -135,4 +158,18 @@ test('an oversized body is cut off', async () => {
     (e) => ({ status: e.code }),
   )
   assert.ok(r.status === 413 || r.status === 'ECONNRESET' || r.status === 'EPIPE', String(r.status))
+})
+
+test('a JSON caller gets refusals as JSON too, with something to say', async () => {
+  const r = await post(on.port, { path: '/ask?format=json', headers: { authorization: `Bearer ${TOKEN}` }, body: '' })
+  assert.equal(r.status, 400)
+  const j = JSON.parse(r.text)
+  assert.match(j.say, /did not catch/)
+  assert.equal(j.shortcut, '')
+})
+
+test('a wrong token, asked for JSON, says so in words the Shortcut can read out', async () => {
+  const r = await post(on.port, { path: '/ask?format=json', headers: { authorization: 'Bearer nope' }, body: 'hi' })
+  assert.equal(r.status, 401)
+  assert.match(JSON.parse(r.text).say, /token/)
 })

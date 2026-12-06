@@ -92,3 +92,28 @@ no display, no dashboard on screen, no camera and no browser tab of theirs to
 show anything in, so answer entirely in words. Keep it to what fits in one
 breath unless they asked for a briefing. You still have your tools; use them.
 `
+
+/** Appended when MERV may act from the lock screen (JSON replies, writes on). */
+export const PROMPT_HEADLESS_ACTIONS = `You can act on the phone from here: run_shortcut runs one of the operator's
+Apple Shortcuts once your answer has been read out. One Shortcut per answer.
+Say it as done or under way, in a few words ("Texting Ana now."), because by
+the time they hear you it will be running.
+`
+
+/**
+ * The JSON a Shortcut gets back. Every key is always present, as a string, so
+ * "If shortcut has any value" in the Shortcut is a plain test, and `url` lets
+ * a Shortcut that cannot take a name from a variable use Open URLs instead.
+ */
+export function askReply({ say = '', shortcut = '', input = '' } = {}) {
+  let url = ''
+  if (shortcut) {
+    const q = new URLSearchParams({ name: shortcut })
+    if (input) {
+      q.set('input', 'text')
+      q.set('text', input)
+    }
+    url = `shortcuts://run-shortcut?${q.toString().replace(/\+/g, '%20')}`
+  }
+  return { say: say || 'Done.', shortcut, input, url }
+}

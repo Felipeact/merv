@@ -153,7 +153,9 @@ be signed in on this computer.
 | | |
 |---|---|
 | **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
-| **Tray / menu-bar icon** | Open MERV · Talk · **Allow actions** (the `--writes` switch) · **Start with this computer** · Open logs folder · Quit |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · Open logs folder · Quit |
+| **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
+| **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
 | **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
 
@@ -169,9 +171,9 @@ developer certificate, so the system warns you. On a Mac, right-click the app �
 **Open** → **Open**. On Windows, **More info** → **Run anyway**. macOS then asks for
 the microphone; allow it.
 
-> Run either the desktop app or `npm start`, not both: they share the
-> bridge's port (8787), and the app says so if it's taken. To use MERV from your
-> phone, use `npm run remote`, which also serves the phone.
+> Run either the desktop app or `npm start`/`npm run remote`, not both: they
+> share the bridge's port (8787), and the app says so if it's taken. To use MERV
+> from your phone with the app, switch on **Phone access** in its tray menu.
 
 ## Use it from your phone, anywhere
 
@@ -266,7 +268,8 @@ The Shortcut below listens for your question, sends it to MERV on your computer,
 and reads the answer aloud, much like talking to Siri. Siri itself can stay off.
 
 `npm run remote` prints the two things you need, the **URL** (ending in
-`/bridge/ask`) and a **Token**. The token is created once and kept in
+`/bridge/ask?format=json`) and a **Token**; in the desktop app, they're under
+**Phone setup…** in the tray menu. The token is created once and kept in
 `~/.merv/ask-token`; delete that file to issue a new one.
 
 **1. Build the Shortcut** (Shortcuts app → **+**, name it **Hello Merv**):
@@ -275,7 +278,15 @@ and reads the answer aloud, much like talking to Siri. Siri itself can stay off.
 |---|---|---|
 | 1 | **Dictate Text** | Stop Listening: *After Pause* |
 | 2 | **Get Contents of URL** | URL: the printed URL · Method: **POST** · Headers: `Authorization` = `Bearer <token>` · Request Body: **JSON**, key `text` = *Dictated Text* |
-| 3 | **Speak Text** | *Contents of URL* |
+| 3 | **Get Dictionary Value** | Key `say` in *Contents of URL* |
+| 4 | **Speak Text** | *Dictionary Value* |
+| 5 | **Get Dictionary Value** | Key `url` in *Contents of URL* |
+| 6 | **If** | *Dictionary Value* **has any value** |
+| 7 | &nbsp;&nbsp;**Open URLs** | *Dictionary Value* |
+| 8 | **End If** | |
+
+Steps 5–8 are what let MERV act from the lock screen (next section). If you only
+want answers, stop after step 4.
 
 **2. Give it your phrase:** Settings → Accessibility → **Vocal Shortcuts** →
 Set Up → choose the **Hello Merv** Shortcut → say "Hello Merv" three times.
@@ -304,16 +315,25 @@ Focus, play music or trigger HomeKit scenes. When you ask, the page on your
 iPhone opens the Shortcut by name, passing along any text (a message body, a
 time). iOS asks once whether MERV may open Shortcuts.
 
+It works with the screen off too, through the **Hello Merv** Shortcut above:
+the reply tells your Shortcut which of your Shortcuts to run, and steps 5–8 run
+it after MERV has spoken (*"Hello Merv, text Ana that dinner is at eight"* →
+"Texting Ana now." → your **Text Someone** Shortcut runs with *Ana, dinner is at
+eight*). The reply also has `shortcut` and `input` keys, if you'd rather use
+**Run Shortcut** than Open URLs.
+
 1. Make the Shortcuts you want, for example **Text Someone** (Receive *Text* input
    → Send Message) or **Call Mom**.
 2. Tell MERV about them, so he knows what exists:
    ```bash
    MERV_SHORTCUTS="Call Mom; Text Someone: sends the input as a message; Goodnight: lights off and alarm on" npm run remote -- --writes
    ```
+   This step is optional: without the list, MERV runs a Shortcut only when you
+   say its name. (The desktop app has no list; name the Shortcut when you ask.)
 3. Say *"Hello Merv, call Mom"* or *"Merv, text Ana that I'm running late"*.
 
 Running a Shortcut acts for you, so it needs `--writes`, like every other
-action. Without it, MERV isn't given the tool at all. On a Mac the same
+action (in the desktop app, **Allow actions**). Without it, MERV isn't given the tool at all. On a Mac the same
 Shortcuts run on the Mac.
 
 > **Voice on the phone.** Android Chrome listens with its built-in speech

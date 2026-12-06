@@ -27,11 +27,8 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import process from 'node:process'
+import { askToken, phoneAddresses, tailnetName } from '../desktop/phone.mjs'
 import { run, vendorWasm } from './procs.mjs'
 
 const argv = process.argv.slice(2)
@@ -46,21 +43,6 @@ const dev = has('--dev')
 const serve = !has('--no-serve') && !valueOf('--host')
 const port = Number(process.env.PORT) || (dev ? 5173 : 4173)
 
-/** Where the Tailscale command line lives. The desktop apps don't always put it on PATH. */
-function findTailscale() {
-  const candidates = [
-    'tailscale',
-    '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
-    'C:\\Program Files\\Tailscale\\tailscale.exe',
-  ]
-  for (const c of candidates) {
-    if (c !== 'tailscale' && !existsSync(c)) continue
-    const r = spawnSync(c, ['version'], { encoding: 'utf8' })
-    if (r.status === 0) return c
-  }
-  return null
-}
-
 function fail(lines) {
   console.error('\n' + lines.join('\n') + '\n')
   process.exit(1)
@@ -70,37 +52,10 @@ let tailscale = null
 let name = valueOf('--host')?.trim().replace(/\.$/, '')
 
 if (!name) {
-  tailscale = findTailscale()
-  if (!tailscale) {
-    fail([
-      'Tailscale is not installed (or its command line is not on PATH).',
-      '',
-      '  1. Install it on this computer and on your phone: https://tailscale.com/download',
-      '  2. Sign in to the same account on both.',
-      '  3. In the admin console (DNS page), turn on MagicDNS and HTTPS certificates.',
-      '  4. Run `npm run remote` again.',
-    ])
-  }
-  const st = spawnSync(tailscale, ['status', '--json'], { encoding: 'utf8' })
-  let status
-  try {
-    status = JSON.parse(st.stdout)
-  } catch {
-    fail([`Could not read \`tailscale status\`: ${(st.stderr || st.stdout || '').trim()}`])
-  }
-  if (status.BackendState !== 'Running') {
-    fail([
-      `Tailscale is ${status.BackendState ?? 'not running'} on this computer.`,
-      'Open the Tailscale app (or run `tailscale up`) and sign in, then try again.',
-    ])
-  }
-  name = String(status.Self?.DNSName ?? '').replace(/\.$/, '')
-  if (!name) {
-    fail([
-      'This computer has no Tailscale name. Turn on MagicDNS in the Tailscale',
-      'admin console (DNS page), then try again.',
-    ])
-  }
+  const found = tailnetName()
+  if (found.problem) fail([...found.problem, '', 'Then run `npm run remote` again.'])
+  tailscale = found.bin
+  name = found.name
 }
 
 const origin = `https://${name}`
@@ -117,29 +72,6 @@ if (!dev) {
 // The bridge trusts localhost by default; the remote address has to be named.
 // Anything already in MERV_ALLOWED_ORIGINS is kept.
 const allowed = [process.env.MERV_ALLOWED_ORIGINS, origin].filter(Boolean).join(',')
-/**
- * The phone's key to /ask, the endpoint a Shortcut uses to talk to MERV with
- * the screen off (bridge/ask.mjs). Made once and kept, so the Shortcut set up
- * today still works tomorrow; delete the file to issue a new one.
- */
-function askToken() {
-  if (process.env.MERV_ASK_TOKEN?.trim()) return process.env.MERV_ASK_TOKEN.trim()
-  const home = process.env.MERV_HOME?.trim() || join(homedir(), '.merv')
-  const file = join(home, 'ask-token')
-  if (existsSync(file)) {
-    const saved = readFileSync(file, 'utf8').trim()
-    if (saved) return saved
-  }
-  mkdirSync(home, { recursive: true })
-  const token = randomBytes(24).toString('base64url')
-  writeFileSync(file, token + '\n', { mode: 0o600 })
-  try {
-    chmodSync(file, 0o600)
-  } catch {
-    /* Windows: no POSIX modes; the file sits in the user's own profile */
-  }
-  return token
-}
 const token = askToken()
 
 const bridgeEnv = { MERV_ALLOWED_ORIGINS: allowed, MERV_ASK_TOKEN: token }
@@ -174,7 +106,7 @@ console.log(
     `  Tap-to-talk link:     ${origin}/?listen`,
     '',
     '  "Hello Merv" with the screen off (README → iPhone: Hello Merv, screen off):',
-    `    URL    ${origin}/bridge/ask`,
+    `    URL    ${phoneAddresses(name).ask}`,
     `    Token  ${token}`,
     '',
     '  The phone must be signed in to the same Tailscale network.',

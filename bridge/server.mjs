@@ -20,7 +20,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
-import { ASK_MAX_BYTES, PROMPT_HEADLESS, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
+import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
@@ -799,10 +799,24 @@ const handleRequest = async (req, res) => {
       res.writeHead(405, { allow: 'POST' })
       return res.end()
     }
+    // JSON when the Shortcut asks for it: the answer plus, if MERV decided to
+    // act, which of the user's Shortcuts to run. Plain text otherwise, which a
+    // Shortcut can hand straight to Speak Text, but which has nowhere to put
+    // an action, so MERV is not offered one. Refusals take the same shape, so
+    // the Shortcut reads out "check the token" rather than nothing.
+    const json =
+      new URL(req.url, 'http://x').searchParams.get('format') === 'json' ||
+      /application\/json/i.test(req.headers.accept ?? '')
+    const reply = (code, text) => {
+      res.writeHead(code, {
+        'content-type': `${json ? 'application/json' : 'text/plain'}; charset=utf-8`,
+        'cache-control': 'no-store',
+      })
+      res.end(json ? JSON.stringify(askReply({ say: text })) : text)
+    }
     if (!tokenMatches(ASK_TOKEN, req.headers.authorization)) {
       console.warn('[merv] refused /ask with a missing or wrong token')
-      res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
-      return res.end('MERV did not recognise this phone. Check the token in the Shortcut.')
+      return reply(401, 'MERV did not recognise this phone. Check the token in the Shortcut.')
     }
     let body = ''
     for await (const chunk of req) {
@@ -814,23 +828,24 @@ const handleRequest = async (req, res) => {
       }
     }
     const question = questionFrom(body, req.headers['content-type'])
-    const reply = (code, text) => {
-      res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(text)
-    }
     if (!question) return reply(400, 'I did not catch a question.')
     console.log('[merv] question from the phone')
+    const send = (answer) => {
+      if (!json) return reply(200, answer.say || 'Done.')
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(askReply(answer)))
+    }
     // One at a time: two phones, or a retry while the first is still running,
     // should queue rather than race two agents over the same dashboard.
-    const run = askQueue.then(() => answerHeadless(question))
+    const run = askQueue.then(() => answerHeadless(question, { actions: json }))
     askQueue = run.catch(() => {})
     try {
       const answer = await run
-      askMemory.remember(question, answer)
-      return reply(200, answer || 'Done.')
+      askMemory.remember(question, answer.say)
+      return send(answer)
     } catch (err) {
       console.error('[merv] /ask failed:', err)
-      return reply(200, 'I could not answer that just now. The bridge reported an error.')
+      return send({ say: 'I could not answer that just now. The bridge reported an error.' })
     }
   }
 
@@ -1238,7 +1253,18 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
-async function answerHeadless(question) {
+async function answerHeadless(question, { actions = false } = {}) {
+  // A Shortcut MERV asked for, to be run by the phone once the answer has been
+  // spoken. The tool only records it: there is no page here to open it.
+  let shortcut = null
+  const phone =
+    actions && ALLOW_WRITES && !DISABLED.has('phone')
+      ? {
+          merv_phone: phoneServer((op, args) => {
+            if (op === 'shortcut' && !shortcut) shortcut = args
+          }),
+        }
+      : {}
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 55_000)
   // canUseTool needs streaming input, so even one message goes in this way.
@@ -1255,13 +1281,14 @@ async function answerHeadless(question) {
       options: {
         // No display, interface, camera, browser or phone tools: every one of
         // them draws on, or asks, a page that is not open.
-        mcpServers: { ...MCP_SERVERS, merv_dash: dashServer() },
+        mcpServers: { ...MCP_SERVERS, merv_dash: dashServer(), ...phone },
         systemPrompt: [
           PROMPT_CORE,
           `Right now it is ${new Date().toString()}.\n\n`,
           PROMPT_DASH,
           PROMPT_TOOLS,
           PROMPT_HEADLESS,
+          phone.merv_phone ? PROMPT_HEADLESS_ACTIONS : '',
         ].join(''),
         ...baseOptions(),
         maxTurns: 12,
@@ -1276,9 +1303,11 @@ async function answerHeadless(question) {
           ? (msg.result ?? '')
           : (RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default)
     }
-    return forSpeech(answer)
+    return { say: forSpeech(answer), shortcut: shortcut?.name ?? '', input: shortcut?.input ?? '' }
   } catch (err) {
-    if (abort.signal.aborted) return 'That is taking longer than I can hold the line for. Ask me again on the screen.'
+    if (abort.signal.aborted) {
+      return { say: 'That is taking longer than I can hold the line for. Ask me again on the screen.' }
+    }
     throw err
   } finally {
     clearTimeout(timer)
