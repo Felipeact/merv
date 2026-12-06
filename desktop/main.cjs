@@ -882,7 +882,8 @@ async function connectToCore() {
   const peers = tailnetPeers()
   const found = await core.findCores(peers, coreFetch)
   bridgeLog.write(`[desktop] asked ${peers.length} tailnet devices; MERV Core at: ${found.join(', ') || 'none'}\n`)
-  const pasted = core.normalizeCoreAddress(clipboard.readText().split(/\s+/)[0])
+  // A promise in this Electron, a string in older ones; await takes either.
+  const pasted = core.normalizeCoreAddress(String((await clipboard.readText()) ?? "").split(/\s+/)[0])
 
   let address = null
   if (found.length) {
