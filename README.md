@@ -160,6 +160,8 @@ be signed in on this computer.
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
 | **Quick answers** | A faster model that thinks less (Sonnet, low effort). Snappier for everyday questions, less thorough for hard ones. Switching restarts the bridge, so MERV asks for the code again |
 | **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
+| **Lock Windows after it starts** | Windows only. For a PC that signs itself in after restarts (Sysinternals Autologon), so MERV is back for the phone with nobody at the keyboard: MERV locks Windows about 8 seconds after starting at sign-in, and keeps listening behind the lock screen |
+| **Staying awake** | While Phone access is on, MERV keeps the computer from going to sleep when idle. The screen still turns off; a laptop's lid still sleeps unless set to do nothing |
 
 **Hearing without a key.** The browser's free speech recognition works only in
 Chrome and Edge, not in desktop apps, so with no ElevenLabs key the app uses

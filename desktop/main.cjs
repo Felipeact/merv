@@ -32,6 +32,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  powerSaveBlocker,
   session,
   shell,
   systemPreferences,
@@ -60,7 +61,7 @@ if (!app.requestSingleInstanceLock()) {
 /* ------------------------------------------------------------- settings */
 
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
-const DEFAULTS = { writes: false, startAtLogin: false, phone: false, quick: false, updateOffered: null }
+const DEFAULTS = { writes: false, startAtLogin: false, phone: false, quick: false, lockWindows: false, updateOffered: null }
 
 function readSettings() {
   try {
@@ -615,6 +616,42 @@ let phone = null
 let serving = null
 let servePort = 0
 
+/* ------------------------------------------------------------- always on */
+
+/**
+ * While the phone can reach MERV, the computer must not fall asleep under it.
+ * This holds off idle sleep only: the screen still turns off, and closing a
+ * laptop's lid or choosing Sleep still sleeps (the setup guide covers the
+ * lid). Released the moment phone access goes off.
+ */
+let awakeBlock = null
+function keepAwakeForPhone() {
+  const want = Boolean(phone)
+  if (want && awakeBlock === null) {
+    awakeBlock = powerSaveBlocker.start('prevent-app-suspension')
+    bridgeLog.write('[desktop] keeping the computer awake for phone access\n')
+  } else if (!want && awakeBlock !== null) {
+    powerSaveBlocker.stop(awakeBlock)
+    awakeBlock = null
+  }
+}
+
+/**
+ * For a computer that signs itself in after a restart (so MERV is back for
+ * the phone without anyone at the keyboard): lock Windows as soon as MERV has
+ * started at sign-in, so the desktop isn't left open to whoever walks past.
+ * MERV keeps running and listening behind the Windows lock screen.
+ */
+function lockWindowsIfAsked() {
+  if (process.platform !== 'win32' || !settings.lockWindows || !openedHidden()) return
+  setTimeout(() => {
+    bridgeLog.write('[desktop] locking Windows after sign-in, as set in the tray\n')
+    const child = spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { stdio: 'ignore', detached: true })
+    child.on('error', (err) => bridgeLog.write(`[desktop] could not lock Windows: ${err.message}\n`))
+    child.unref()
+  }, 8000)
+}
+
 async function phoneModule() {
   return import(require('node:url').pathToFileURL(path.join(__dirname, 'phone.mjs')).href)
 }
@@ -654,6 +691,7 @@ async function setPhoneAccess(on, { quiet = false } = {}) {
   stopBridge()
   await startBridge(origin)
   win?.webContents.reload()
+  keepAwakeForPhone()
   refreshTray()
   if (on && phone && !quiet) void showPhoneSetup()
 }
@@ -773,8 +811,22 @@ function refreshTray() {
           label: 'Start with this computer',
           type: 'checkbox',
           checked: settings.startAtLogin,
-          click: (item) => setStartAtLogin(item.checked),
+          click: (item) => {
+            setStartAtLogin(item.checked)
+            refreshTray()
+          },
         },
+        ...(process.platform === 'win32'
+          ? [
+              {
+                label: 'Lock Windows after it starts',
+                type: 'checkbox',
+                checked: settings.lockWindows,
+                enabled: settings.startAtLogin,
+                click: (item) => saveSettings({ lockWindows: item.checked }),
+              },
+            ]
+          : []),
         { type: 'separator' },
         {
           label: 'Phone access (Tailscale)',
@@ -841,6 +893,7 @@ app.whenReady().then(async () => {
       phone = { bin: found.bin, name: found.name, token: askToken(), addresses: phoneAddresses(found.name) }
       publicName = found.name.toLowerCase()
       startServe()
+      keepAwakeForPhone()
     }
   }
 
@@ -848,6 +901,7 @@ app.whenReady().then(async () => {
   createWindow(openedHidden())
   buildTray()
   updates.start()
+  lockWindowsIfAsked()
 
   if (!globalShortcut.register(HOTKEY, talk)) {
     bridgeLog.write(`\n[desktop] could not register ${HOTKEY}; another app holds it\n`)
