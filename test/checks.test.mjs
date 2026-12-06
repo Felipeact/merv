@@ -79,3 +79,10 @@ test('stops reporting once the socket has gone', async () => {
   await runChecks(fakeSession([[]]), (f) => frames.push(f), { sleep: noSleep, isClosed: () => true })
   assert.equal(frames.length, 0)
 })
+
+test('the brain is reported ready on sign-in and failed on a real refusal', async () => {
+  const seen = []
+  await runChecks(fakeSession([[]]), () => {}, { sleep: noSleep, onBrain: (ok) => seen.push(ok) })
+  await runChecks(fakeSession([[]], new Error('Not logged in')), () => {}, { sleep: noSleep, onBrain: (ok) => seen.push(ok) })
+  assert.deepEqual(seen, [true, false])
+})

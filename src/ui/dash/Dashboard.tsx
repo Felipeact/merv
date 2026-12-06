@@ -26,6 +26,34 @@ const NAV: { view: View; icon: string; label: string }[] = [
 
 /* ------------------------------------------------------------------ sidebar */
 
+/**
+ * What the microphone last caught, and why it went nowhere if it did.
+ *
+ * "I said Hey Merv and nothing happened" has a handful of causes — he heard
+ * another word, thought it was someone else's voice, heard nothing at all —
+ * and they look identical from outside. The voice loop already records which
+ * (window.__voice, src/lib/voice.ts); this puts it where you are looking.
+ */
+function useHeard(): string {
+  const [line, setLine] = useState('')
+  useEffect(() => {
+    const id = setInterval(() => {
+      const v = (window as unknown as { __voice?: { heard?: string; dropped?: string; lastError?: string; running?: boolean } }).__voice
+      if (!v) return setLine('')
+      const next = v.running === false && v.lastError
+        ? `Microphone: ${v.lastError}`
+        : v.dropped
+          ? `Ignored: ${v.dropped}`
+          : v.heard
+            ? `Heard: "${v.heard.slice(-60)}"`
+            : ''
+      setLine((prev) => (prev === next ? prev : next))
+    }, 500)
+    return () => clearInterval(id)
+  }, [])
+  return line
+}
+
 function Sidebar() {
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)
@@ -35,6 +63,7 @@ function Sidebar() {
   const tools = useStore((s) => s.connected.length)
   const badge: Partial<Record<View, number>> = { tasks: openTasks, conversations: convos, tools }
   const live = phase === 'listening' || phase === 'waking'
+  const heard = useHeard()
   return (
     <aside className="side">
       <div className="logo">
@@ -66,6 +95,7 @@ function Sidebar() {
           <Icon name="mic" size={24} />
         </button>
         <small>{live ? 'Tap to stop' : 'Tap to Speak'}</small>
+        {heard && <small className="vc-heard" title={heard}>{heard}</small>}
       </div>
       <button className="focus-btn" onClick={() => setView('core')}>
         <Icon name="bolt" size={14} /> Focus Mode

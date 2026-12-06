@@ -78,7 +78,7 @@ function withTimeout(p, ms) {
 export async function runChecks(
   session,
   send,
-  { isClosed = () => false, deadlineMs = 20_000, pollMs = 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+  { isClosed = () => false, onBrain = () => {}, deadlineMs = 20_000, pollMs = 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
 ) {
   const items = new Map([['claude', { id: 'claude', name: 'Claude', state: 'pending', detail: 'signing in' }]])
   const report = (done) => {
@@ -87,10 +87,15 @@ export async function runChecks(
   report(false)
 
   const brain = withTimeout(session.accountInfo(), deadlineMs)
-    .then((info) => items.set('claude', describeAccount(info)))
-    .catch((err) =>
-      items.set('claude', { id: 'claude', name: 'Claude', state: 'fail', detail: shortError(err?.message ?? err) }),
-    )
+    .then((info) => {
+      items.set('claude', describeAccount(info))
+      onBrain(true)
+    })
+    .catch((err) => {
+      items.set('claude', { id: 'claude', name: 'Claude', state: 'fail', detail: shortError(err?.message ?? err) })
+      // Slow is not signed out: only a real answer marks the brain as failed.
+      if (!/timed out/.test(String(err?.message))) onBrain(false)
+    })
     .finally(() => report(false))
 
   const started = Date.now()

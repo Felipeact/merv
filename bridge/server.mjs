@@ -1978,7 +1978,12 @@ wss.on('connection', (socket, req) => {
   // connector's live state, asked of this session before anyone speaks, so
   // the dashboard opens with them already connected. Once they are in, the
   // HUD's server list is refreshed with what actually answered.
-  void runChecks(session, send, { isClosed: () => closed }).then(({ servers }) => {
+  void runChecks(session, send, {
+    isClosed: () => closed,
+    // Signed in is ready, as far as the dashboard's Claude tiles go: they no
+    // longer wait for the first question to turn green.
+    onBrain: (ok) => noteBrain(ok ? 'ready' : 'error', ok ? MODEL : undefined),
+  }).then(({ servers }) => {
     if (closed || !servers.length) return
     const usable = servers
       .filter((s) => s.status !== 'needs-auth' && s.status !== 'failed' && s.status !== 'disabled')
