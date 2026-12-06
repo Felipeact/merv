@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useStore } from '../store'
+import { QUICK_LISTEN } from '../config'
 
 /**
  * The start-up sequence.
@@ -58,7 +59,8 @@ export function Boot() {
     return () => clearInterval(id)
   }, [phase])
 
-  if (phase !== 'boot') return null
+  // Quick start skips the show: the point of ?listen is to be talking at once.
+  if (phase !== 'boot' || QUICK_LISTEN) return null
 
   const stage: Stage =
     t >= T.reactor ? 'reactor' : t >= T.suit ? 'suit' : t >= T.rings ? 'rings' : 'bar'

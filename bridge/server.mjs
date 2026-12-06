@@ -19,6 +19,7 @@ import { WebSocketServer } from 'ws'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
+import { phoneServer } from './phone.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
@@ -161,7 +162,7 @@ const ALLOW_WRITES =
 
 /**
  * Built-in capabilities to leave out entirely: `browser` (the user's own
- * Chrome), `camera`, `interface` (the ui_* tools). A capability left out is
+ * Chrome), `camera`, `interface` (the ui_* tools), `phone` (Apple Shortcuts). A capability left out is
  * not merely denied — its tools never reach the model, which also saves their
  * schemas on every turn (about 3,100, 1,400 and 4,800 input tokens
  * respectively). The display itself is always on; it is how MERV shows
@@ -1370,6 +1371,11 @@ wss.on('connection', (socket) => {
         ...(DISABLED.has('browser')
           ? {}
           : { merv_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) }),
+        // Apple Shortcuts on the phone the interface is open on. Acting on the
+        // user's behalf (a Shortcut can send a text), so only with writes on.
+        ...(ALLOW_WRITES && !DISABLED.has('phone')
+          ? { merv_phone: phoneServer((op, args) => send({ type: 'ui', op, args })) }
+          : {}),
         // The camera, which unlike everything else here has to ask and wait.
         ...(DISABLED.has('camera') ? {} : { merv_eyes: visionServer(ask) }),
         // The command centre's own store — tasks, schedule, memory. Local

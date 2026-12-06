@@ -1,4 +1,5 @@
 import { useStore } from '../store'
+import { QUICK_LISTEN } from '../config'
 
 /**
  * The start gate.
@@ -47,8 +48,10 @@ export function Ignition({ onStart }: { onStart: () => void }) {
       */}
       <span className="ignition-ring" />
       <span className="ignition-label">
-        <span className="ignition-word">INITIALISE</span>
-        <span className="ignition-sub">click, or clap, to power up</span>
+        <span className="ignition-word">{QUICK_LISTEN ? 'TAP TO TALK' : 'INITIALISE'}</span>
+        <span className="ignition-sub">
+          {QUICK_LISTEN ? 'MERV is ready' : 'click, or clap, to power up'}
+        </span>
       </span>
     </button>
   )

@@ -4,6 +4,7 @@ import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
+import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
 import { registerActions } from './lib/actions'
@@ -17,7 +18,7 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { TTS_ENGINE } from './config'
+import { QUICK_LISTEN, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -332,6 +333,9 @@ export default function App() {
 
     try {
       await ignite()
+      // Opened with ?listen: the tap that powered him up was the request to
+      // talk, so go straight to listening rather than waiting for his name.
+      if (QUICK_LISTEN) onWake('')
     } catch (err) {
       // The guard must not outlive a failed boot. Audio unlock can be refused,
       // the microphone prompt dismissed, the bridge unreachable at the wrong
@@ -357,11 +361,11 @@ export default function App() {
     // Must happen inside the click handler — browsers won't start an
     // AudioContext or speech synthesis without a user gesture.
     await sfx.unlockAudio()
-    sfx.play('boot')
+    if (!QUICK_LISTEN) sfx.play('boot')
     // The score. Must be started from inside this click handler for the same
     // reason as the rest of the audio.
     music.enable()
-    music.playBoot()
+    if (!QUICK_LISTEN) music.playBoot()
     music.startAmbient()
 
     s.setPhase('boot')
@@ -450,6 +454,11 @@ export default function App() {
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break
+        case 'shortcut': {
+          const problem = runShortcut(String(a.name ?? ''), String(a.input ?? ''))
+          if (problem) s.setError(problem)
+          break
+        }
         default:
           console.warn('[merv] unknown ui op:', op, args)
       }
@@ -496,7 +505,7 @@ export default function App() {
     // status bar, rings, suit schematic, reactor power-up — before the live
     // interface takes over. Kept a touch under the boot cue so the music is
     // still rising as the reactor lands.
-    await new Promise((r) => setTimeout(r, 9200)) // boot sequence
+    await new Promise((r) => setTimeout(r, QUICK_LISTEN ? 300 : 9200)) // boot sequence
     await warming
     store.getState().setConnected(connectedLabels())
 

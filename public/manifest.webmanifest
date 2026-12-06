@@ -3,7 +3,7 @@
   "short_name": "MERV",
   "description": "MERV — a voice-driven AI command centre.",
   "id": "/",
-  "start_url": "/",
+  "start_url": "/?listen",
   "scope": "/",
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone"],

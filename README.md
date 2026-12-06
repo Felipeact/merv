@@ -189,6 +189,54 @@ because `npm run remote` names it in `MERV_ALLOWED_ORIGINS`. Opened on
 > who reached it could drive the agent on your computer. Anyone you share your
 > tailnet with can reach it too.
 
+### iPhone: MERV instead of Siri
+
+iOS doesn't let any app replace Siri, but with Siri switched off you can still
+open MERV with one gesture and talk straight away. Add `?listen` to MERV's
+address: the boot sequence is skipped, the whole screen becomes **TAP TO TALK**,
+and one tap goes straight to "Yes, Commander?". The home-screen app already
+opens this way. One tap is the minimum, because iOS won't let a page use sound
+or the microphone until you touch it.
+
+First make the Shortcut, in the **Shortcuts** app (Siri doesn't need to be on):
+
+1. **+** → **Add Action** → **Open URLs** → enter
+   `https://<your-computer>.<tailnet>.ts.net/?listen` (the address
+   `npm run remote` prints, plus `?listen`).
+2. Name it **Open MERV**.
+
+Then pick how to trigger it (any or all):
+
+| Trigger | Setup |
+|---|---|
+| **Back Tap** | Settings → Accessibility → Touch → Back Tap → Double Tap → **Open MERV**. Double-tap the back of the phone, then tap the screen |
+| **Control Center** (iOS 18) | Swipe down → hold empty space → Add a Control → Shortcut → **Open MERV** |
+| **Lock Screen button** (iOS 18) | Hold the Lock Screen → Customize → replace the flashlight or camera button → Shortcut → **Open MERV** |
+| **Action Button** | iPhone 15 Pro and later only: Settings → Action Button → Shortcut → **Open MERV** |
+
+To stop the microphone prompt every time: in Safari, on MERV's page, tap
+**aA** → Website Settings → Microphone → **Allow**.
+
+### Let MERV run your Shortcuts
+
+iOS doesn't let apps control each other, but MERV can run your **Apple
+Shortcuts**, and through them send messages, place calls, set alarms, start a
+Focus, play music or trigger HomeKit scenes. When you ask, the page on your
+iPhone opens the Shortcut by name, passing along any text (a message body, a
+time). iOS asks once whether MERV may open Shortcuts.
+
+1. Make the Shortcuts you want, for example **Text Someone** (Receive *Text* input
+   → Send Message) or **Call Mom**.
+2. Tell MERV about them, so he knows what exists:
+   ```bash
+   MERV_SHORTCUTS="Call Mom; Text Someone: sends the input as a message; Goodnight: lights off and alarm on" npm run remote -- --writes
+   ```
+3. Say *"Hello Merv, call Mom"* or *"Merv, text Ana that I'm running late"*.
+
+Running a Shortcut acts for you, so it needs `--writes`, like every other
+action. Without it, MERV isn't given the tool at all. On a Mac the same
+Shortcuts run on the Mac.
+
 > **Voice on the phone.** Android Chrome listens with its built-in speech
 > recognition. On iPhone that recogniser is unreliable, so set an ElevenLabs key
 > (see below): speech is then transcribed on the computer and works on any
@@ -353,7 +401,8 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `MERV_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `MERV_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
 | `MERV_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
-| `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface` |
+| `MERV_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface`, `phone` |
+| `MERV_SHORTCUTS` | none | Your Apple Shortcuts, `Name` or `Name: what it does`, separated by `;`. Needs writes |
 | `MERV_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
 | `MERV_PUBLIC_HOSTS` | `.ts.net` | Extra names the interface server answers to (Vite's host check); `npm run remote -- --host` sets it |
 | `MERV_ALLOW_NO_ORIGIN` | off | Accept connections with no `Origin` header |

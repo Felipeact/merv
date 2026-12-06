@@ -75,6 +75,19 @@ export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? defaultBrid
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**
+ * Quick start: open MERV's address with `?listen` (from Back Tap, a Control
+ * Center button or a home-screen Shortcut) and he skips the boot sequence and
+ * starts listening on the first tap.
+ *
+ * One tap is the floor, not a design choice: iOS will not start audio or
+ * speech for a page until the user touches it, and nothing a page can do
+ * changes that. The tap is made as cheap as possible instead — the whole
+ * screen is the button, and it goes straight to "Yes, Commander?".
+ */
+export const QUICK_LISTEN =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).has('listen')
+
+/**
  * The bridge's address when nothing is configured.
  *
  * On this machine the page talks to the bridge directly on localhost:8787. Opened
