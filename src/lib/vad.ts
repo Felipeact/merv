@@ -98,7 +98,7 @@ const QUIET_UNDER_PEAK = 0.14
 const ROOM_BLOCK_MS = 400
 const ROOM_BLOCKS = 6
 /** A segment whose loudest moment is under this times the room was noise. */
-const NOISE_PEAK_OVER_ROOM = 2.2
+const NOISE_PEAK_OVER_ROOM = 1.8
 
 /** The floor adapts slowly upward (a fan spinning up) and quickly downward (a
  *  door closing), so it settles to genuine ambient noise without chasing speech. */
@@ -169,6 +169,10 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   let blockMin = Infinity
   let blockAt = 0
   let peak = 0
+  // The room as it was when this segment began. Judging "was that only
+  // noise?" against the room *during* the segment was wrong: a long unbroken
+  // sentence becomes its own room, and the sentence was thrown away as noise.
+  let roomAtStart = 0
 
   const rms = (): number => {
     analyser.getFloatTimeDomainData(buf)
@@ -267,6 +271,7 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
           speechStartedAt = armedAt
           lastLoud = now
           peak = smoothEnergy
+          roomAtStart = roomBlocks.length ? Math.min(...roomBlocks) : 0
           h.onStart()
         }
       } else if (armedAt !== 0) {
@@ -287,11 +292,11 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
         // Never clearly louder than the room: a fan spinning up, not a voice.
         // Learn the new room level and throw the clip away rather than make
         // the recogniser listen to it.
-        const noise = room > 0 && peak < room * NOISE_PEAK_OVER_ROOM
+        const noise = roomAtStart > 0 && peak < roomAtStart * NOISE_PEAK_OVER_ROOM
         armedAt = 0
         peak = 0
         if (noise) {
-          floor = Math.max(floor, room)
+          floor = Math.max(floor, roomAtStart)
           speaking = false
           speechStartedAt = 0
           discardRecorder()
