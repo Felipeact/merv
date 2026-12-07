@@ -70,7 +70,18 @@ const sessionView = (s) => ({
 /**
  * @returns {(req, res, cors) => Promise<boolean>} true if the request was a /net one and has been answered.
  */
-export function makeNetworkHttp({ network, access, desktop, sessions, audit, allowWrites = false, who = 'the dashboard', readBody }) {
+export function makeNetworkHttp({
+  network,
+  access,
+  desktop,
+  sessions,
+  audit,
+  allowWrites = false,
+  who: page = 'the dashboard',
+  readBody,
+  authorize = async () => ({ ok: true, who: 'the Core itself', login: null }),
+  security = async () => null,
+}) {
   async function body(req) {
     if (readBody) return readBody(req)
     let text = ''
@@ -86,7 +97,7 @@ export function makeNetworkHttp({ network, access, desktop, sessions, audit, all
     return network.snapshot().records.find((r) => r.id === id) ?? null
   }
 
-  function state() {
+  async function state() {
     const snap = network.snapshot()
     const c = network.config
     return {
@@ -104,6 +115,8 @@ export function makeNetworkHttp({ network, access, desktop, sessions, audit, all
         limits: c.limits,
         security: { allowUnencryptedVnc: c.security.allowUnencryptedVnc, auditSessions: c.security.auditSessions },
       },
+      // Who may manage computers, and anything about the Core's setup that needs fixing.
+      security: await security().catch(() => null),
     }
   }
 
@@ -117,11 +130,15 @@ export function makeNetworkHttp({ network, access, desktop, sessions, audit, all
     }
     const fail = (error, code = 400) => reply(code, { error })
     try {
+      // Who is asking, before anything else (network-auth.mjs).
+      const a = await authorize(req, url.pathname)
+      if (!a.ok) return reply(403, { error: a.error, denied: true })
+      const who = a.login ? `${page} (${a.login})` : page
       if (req.method === 'GET') {
         switch (url.pathname) {
           case '/net/state':
             await network.current().catch(() => {})
-            return reply(200, state())
+            return reply(200, await state())
           case '/net/audit': {
             const n = Math.min(500, Math.max(1, Number(url.searchParams.get('n')) || 100))
             return reply(200, { events: audit?.tail(n).reverse() ?? [] })
@@ -133,10 +150,11 @@ export function makeNetworkHttp({ network, access, desktop, sessions, audit, all
       if (req.method !== 'POST') return fail('method not allowed', 405)
       if (!req.headers.origin) return fail('Origin required', 403)
       const b = await body(req)
+      audit?.log?.('dashboard-action', { what: url.pathname.slice(5), by: a.who, id: typeof b.id === 'string' ? b.id.slice(0, 80) : undefined, protocol: typeof b.protocol === 'string' ? b.protocol.slice(0, 8) : undefined })
 
       if (url.pathname === '/net/discover') {
         await network.refresh({ sweep: Boolean(b.thorough) })
-        return reply(200, state())
+        return reply(200, await state())
       }
 
       const r = await record(String(b.id ?? ''))
@@ -176,8 +194,9 @@ export function makeNetworkHttp({ network, access, desktop, sessions, audit, all
           const protocol = b.protocol === 'rdp' || b.protocol === 'vnc' ? b.protocol : undefined
           const d = await desktop.start(r, { protocol, identity: who })
           if (d.error) return fail(d.error)
+          if (desktop.viewerRoom && !desktop.viewerRoom(r)) return fail(`${r.name}'s remote desktop already has as many people watching as the settings allow (limits.maxViewersPerDesktop).`, 429)
           const control = allowWrites && b.control !== false
-          const ticket = desktop.ticket(r, { control })
+          const ticket = desktop.ticket(r, { control, by: a.login ?? null })
           if (!ticket) return fail('The remote desktop closed before the view could open.')
           return reply(200, { ticket, control, protocol: d.desktop.protocol, warning: d.desktop.warning })
         }

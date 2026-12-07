@@ -43,12 +43,28 @@ export const DEFAULT_CONFIG = Object.freeze({
     // VNC has no encryption of its own; off the tailnet it would cross the
     // network in the clear, so MERV refuses unless this is turned on.
     allowUnencryptedVnc: false,
+    // Who may manage computers from another device, by Tailscale login
+    // ("name@example.com", "name@github"). Empty: the Tailscale user this Core
+    // is signed in as. "*" is anyone on the tailnet with a Tailscale user.
+    // The Core itself (merv-core on its own terminal) is always allowed.
+    managers: [],
   },
   limits: {
     maxConcurrentSessions: 5,
     connectionTimeoutSeconds: 10,
     sessionIdleTimeoutMinutes: 15,
     commandTimeoutSeconds: 60,
+    // However busy, a session ends after this long; open it again if needed.
+    maxSessionMinutes: 480,
+    // Sign-in failures (refused key, wrong password, changed identity) to one
+    // computer within authLockoutMinutes before MERV stops trying it for that long.
+    maxAuthFailures: 5,
+    authLockoutMinutes: 15,
+    // People watching one remote desktop at once.
+    maxViewersPerDesktop: 2,
+    // The audit log is rotated at this size, keeping this many old files.
+    auditLogMaxMB: 10,
+    auditLogFiles: 5,
   },
 })
 
@@ -95,6 +111,25 @@ export function validateConfig(raw) {
   num('limits', 'connectionTimeoutSeconds', 2, 120)
   num('limits', 'sessionIdleTimeoutMinutes', 1, 24 * 60)
   num('limits', 'commandTimeoutSeconds', 5, 3600)
+  num('limits', 'maxSessionMinutes', 5, 7 * 24 * 60)
+  num('limits', 'maxAuthFailures', 1, 100)
+  num('limits', 'authLockoutMinutes', 1, 24 * 60)
+  num('limits', 'maxViewersPerDesktop', 1, 10)
+  num('limits', 'auditLogMaxMB', 1, 1024)
+  num('limits', 'auditLogFiles', 1, 100)
+
+  const managers = raw?.security?.managers
+  if (managers !== undefined) {
+    if (!Array.isArray(managers)) {
+      problems.push('security.managers must be a list of Tailscale logins, like ["name@example.com"].')
+    } else {
+      for (const m of managers) {
+        const v = typeof m === 'string' ? m.trim().toLowerCase() : ''
+        if (v === '*' || /^[^\s@]+@[^\s@]+$/.test(v)) config.security.managers.push(v)
+        else problems.push(`security.managers: "${m}" is not a Tailscale login like name@example.com (or "*").`)
+      }
+    }
+  }
 
   const nets = raw?.discovery?.networks
   if (nets !== undefined) {

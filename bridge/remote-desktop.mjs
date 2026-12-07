@@ -132,6 +132,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetHost, secrets = loadDesktopSecret, certificate = rdpCertificate, connection = () => new GuacdConnection() }) {
   /** deviceId → the live desktop */
   const desktops = new Map()
+  const maxViewers = config.limits.maxViewersPerDesktop ?? 2
   /** one-time tickets for a browser to join: ticket → { deviceId, control, exp } */
   const tickets = new Map()
 
@@ -153,6 +154,8 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
       return { error: `${e.name} is enrolled without remote desktop${protocol ? ` over ${protocol.toUpperCase()}` : ''}. The administrator adds it with merv-core enroll ${e.name} … --${protocol ?? 'rdp'}.` }
     }
     if (!config.remoteAccess[protocol]) return { error: `${protocol.toUpperCase()} is turned off in the network settings on the Core.` }
+    const locked = sessions.lockedOut?.(record.id)
+    if (locked) return { error: locked }
     const v = await vet(e.host, config)
     if (v.error) return { error: v.error }
     const address = v.address
@@ -170,6 +173,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
       if (normFingerprint(cert.fingerprint) !== normFingerprint(e.rdp.certificate)) {
         audit?.log('hostkey-mismatch', { device: e.name, protocol: 'rdp', expected: normFingerprint(e.rdp.certificate), got: normFingerprint(cert.fingerprint) })
         network?.forgetVerified(record.id)
+        sessions.authFailed?.(record.id, e.name)
         return {
           error:
             `${e.name}'s RDP certificate is not the one pinned at enrollment, so MERV refused to connect: it may not be that computer. ` +
@@ -263,7 +267,10 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
       if (o === 'error') {
         // guacd's last word: the remote side refused or dropped the session.
         d.lastError = String(a[0] ?? 'error').replace(/\.+$/, '')
-        audit?.log('connection-failure', { device: record.name, protocol: prep.protocol, reason: d.lastError })
+        // guacd's status 0x0301-0x0303 (769-771): the remote side refused the sign-in.
+        const refused = ['769', '771'].includes(String(a[1])) || /auth|password|credential|logon|denied/i.test(d.lastError)
+        if (refused) sessions.authFailed?.(record.id, record.name)
+        audit?.log(refused ? 'auth-failure' : 'connection-failure', { device: record.name, protocol: prep.protocol, reason: d.lastError })
         if (desktops.get(record.id) === d) endDesktop(d, `closed: ${d.lastError}`)
         return
       }
@@ -306,6 +313,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
       endDesktop(d, 'no picture')
       return { error: `${record.name}'s remote desktop opened but showed nothing within the timeout.` }
     }
+    sessions.authOk?.(record.id)
     network?.markVerified(record.id, { platform: prep.computer.platform })
     return { desktop: d }
   }
@@ -431,13 +439,20 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
     },
 
     /** A one-time pass for the user's browser to watch (and maybe drive) this desktop. */
-    ticket(record, { control = false } = {}) {
+    ticket(record, { control = false, by = null } = {}) {
       const d = desktops.get(record.id)
       if (!d) return null
       for (const [t, v] of tickets) if (v.exp < Date.now()) tickets.delete(t)
       const t = randomBytes(24).toString('base64url')
-      tickets.set(t, { deviceId: record.id, control, exp: Date.now() + 60_000 })
+      // Bound to whoever asked: a ticket that leaks is no use to anyone else.
+      tickets.set(t, { deviceId: record.id, control, by, exp: Date.now() + 60_000 })
       return t
+    },
+
+    /** Room for another viewer on this desktop? */
+    viewerRoom(record) {
+      const d = desktops.get(record?.id)
+      return !d || d.viewers.size < maxViewers
     },
 
     /**
@@ -445,7 +460,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
      * A ticket joins the existing connection as a second user; guacd sends
      * it the screen and from then on every instruction is relayed as is.
      */
-    async attachViewer(ws, ticket, { width = 1280, height = 800 } = {}) {
+    async attachViewer(ws, ticket, { width = 1280, height = 800, by = null } = {}) {
       const close = (code, status) => {
         try {
           ws.close(code, String(status))
@@ -453,9 +468,10 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
       }
       const t = tickets.get(ticket)
       tickets.delete(ticket)
-      if (!t || t.exp < Date.now()) return close(4401, 769) // CLIENT_UNAUTHORIZED
+      if (!t || t.exp < Date.now() || (t.by ?? null) !== (by ?? null)) return close(4401, 769) // CLIENT_UNAUTHORIZED
       const d = desktops.get(t.deviceId)
       if (!d || d.ended) return close(4404, 516) // RESOURCE_NOT_FOUND
+      if (d.viewers.size >= maxViewers) return close(4429, 797) // CLIENT_TOO_MANY
       const join = connection()
       const viewer = {
         close: (reason) => {
@@ -488,7 +504,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
         return close(4502, 515) // UPSTREAM_ERROR
       }
       d.viewers.add(viewer)
-      audit?.log('live-view', { device: d.name, protocol: d.protocol, control: t.control })
+      audit?.log('live-view', { device: d.name, protocol: d.protocol, control: t.control, by: t.by ?? 'the Core itself' })
       ws.send(encode('', randomUUID()))
       const parser = makeParser((o, a) => {
         if (o === '') {

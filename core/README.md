@@ -54,7 +54,16 @@ merv-core update      update now
 merv-core login       sign in to Claude again
 merv-core actions on  let MERV run your phone Shortcuts (off by default)
 merv-core lock-reset  forget the code, face and voice; MERV asks for them again
+merv-core doctor      check the security setup; doctor --fix corrects file permissions
 ```
+
+`merv-core update` (and the nightly update) builds the new version, rewrites
+the service files, fixes file permissions, restarts, and waits for MERV to
+answer. If the build fails or MERV doesn't come back within about a minute and
+a half, it puts the previous version back and restarts that. The nightly
+update then skips the version that failed until you run `merv-core update`
+yourself. Settings, enrolled computers, keys and the audit log are never
+touched by an update.
 
 ## Your PC as a terminal
 
@@ -130,8 +139,49 @@ Rules MERV keeps:
 - Only private, VPN and Tailscale addresses, checked after DNS. Public ones are refused.
 - SSH uses MERV's own key only, never a password. Remote-desktop passwords are stored encrypted, apart from their key, and only for computers you enrolled.
 - No public-internet scanning. A thorough discovery is capped (1024 addresses by default).
-- At most 5 sessions at a time.
+- At most 5 sessions at a time, each closed after 15 minutes idle or 8 hours in all.
+- Only you (the Core's Tailscale user, or `security.managers`) may manage computers from another device.
 - Every discovery, enrollment, sign-in, command, session, screenshot and remote-desktop action goes in `~/.merv/audit.log`, with passwords and tokens masked and typed text left out. `merv-core audit` shows the last events.
+
+### Who may manage computers
+
+Being on your tailnet lets a device reach MERV. It does not let it manage your computers. Requests from other devices come through `tailscale serve`, which tells MERV which Tailscale user sent each one. Only these users may manage computers, from the Network & Devices page or by asking MERV:
+
+- By default, the Tailscale user the Core is signed in as: your own phone and PCs.
+- If you set `security.managers` in the network settings, the logins listed there instead (`"name@example.com"`). `"*"` means anyone on the tailnet who has a Tailscale user.
+- A device with no Tailscale user, such as a tagged server, is always refused.
+- Commands run on the Core itself always count as the administrator.
+
+Each refusal goes in the audit log. A live-view ticket only works for the person who asked for it, for one minute, once.
+
+Remote management stops for everyone, the Core itself included, if any of these is true:
+- the bridge listens beyond 127.0.0.1;
+- the remote desktop gateway is pointed off the Core;
+- Tailscale Funnel is on.
+
+The page and `merv-core doctor` say which one, and how to fix it.
+
+### Limits and the audit log
+
+- A session closes after 15 minutes idle, and after 8 hours however busy (`limits.maxSessionMinutes`).
+- 5 failed sign-ins to one computer within 15 minutes stop MERV trying it for 15 minutes. A failed sign-in is a refused key or password, or a changed host key or certificate (`limits.maxAuthFailures`, `limits.authLockoutMinutes`).
+- At most 2 people can watch one remote desktop at once (`limits.maxViewersPerDesktop`).
+- Stopping or restarting MERV closes every remote session and logs it. SSH connections left from an earlier crash are closed at the next start, so no session is left open that the page doesn't show.
+- The audit log rotates at 10 MB and keeps 5 old files (`limits.auditLogMaxMB`, `limits.auditLogFiles`).
+- Each line holds the hash of the one before it, so `merv-core audit verify` finds a line that was changed, removed or moved.
+- A one-line summary of each event, with its hash, also goes to the service log (`merv-core logs`). That log is the system journal, which the service can't rewrite.
+
+### Files and permissions
+
+| File | Owner and mode | Why |
+|---|---|---|
+| `/etc/merv/computers.json`, `known_hosts`, `network-management.json` | root, 644 | MERV can read them but not change them, so he can't enroll a computer or trust a new key himself. If MERV could write one, he ignores it: no computer counts as enrolled, and no pinned key is trusted. |
+| `/etc/merv/desktop-secrets.json` | root, group of the service, 640 | the encrypted passwords. If other users can read it, MERV won't use it. |
+| `~/.merv/secret.key`, `~/.merv/ssh/id_ed25519`, `~/.merv/audit.log` | the service user, 600 | only MERV reads them |
+
+`merv-core doctor --fix` sets all of these. MERV's own tools are also blocked from these files: the file tools can't open them, and a shell command that names one is refused. That guard is only by name. A shell can always reach a file some other way, so if that matters, keep actions off (`merv-core actions off`).
+
+The service runs hardened: it can't gain privileges (no `sudo` from MERV's shell), it has its own `/tmp`, and the system's files are read-only to it. Files it creates are private to the service user.
 
 Settings are in `/etc/merv/network-management.json`: `merv-core network edit` to change them, `merv-core network check` to validate them. The usual one to change is `discovery.networks`, which adds a VPN's routed range, such as `"10.20.0.0/24"`, to what discovery may look at. By default discovery uses the Core's own subnets.
 

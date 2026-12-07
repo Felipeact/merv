@@ -101,3 +101,61 @@ export function sameMachine(net, name) {
   if (!n) return false
   return [net.name, net.host].some((x) => norm(x) === n)
 }
+
+// ---------------------------------------------------------------------------
+// Who owns this machine on the tailnet, and is anything of it on the internet.
+
+/** The Tailscale login this machine is signed in as, from `tailscale status --json`. Pure. */
+export function parseOwner(status) {
+  const id = status?.Self?.UserID
+  if (id === undefined || id === null) return null
+  const login = status?.User?.[String(id)]?.LoginName
+  return typeof login === 'string' && login.includes('@') ? login.trim().toLowerCase() : null
+}
+
+async function tailscaleJson(args, exec, ms) {
+  const tries = found ? [found] : CANDIDATES.filter((c) => c === 'tailscale' || existsSync(c))
+  for (const bin of tries) {
+    const out = await exec(bin, args, ms)
+    if (!out) continue
+    try {
+      const json = JSON.parse(out)
+      found = bin
+      return json
+    } catch {
+      /* not this one */
+    }
+  }
+  return null
+}
+
+/** The Core's own Tailscale login, or null when Tailscale can't say. */
+export async function readTailnetOwner({ exec = run, ms = 5000 } = {}) {
+  const status = await tailscaleJson(['status', '--json'], exec, ms)
+  if (!status || (status.BackendState && status.BackendState !== 'Running')) return null
+  return parseOwner(status)
+}
+
+/**
+ * Which of this machine's served addresses are open to the public internet
+ * (Tailscale Funnel), from `tailscale serve status --json`. Pure.
+ * @returns {string[]} "host:port" entries with Funnel on
+ */
+export function parseFunnel(serve) {
+  const allow = serve?.AllowFunnel
+  if (!allow || typeof allow !== 'object') return []
+  return Object.entries(allow)
+    .filter(([, on]) => on === true)
+    .map(([hp]) => hp)
+}
+
+/**
+ * Funnel state: `{ on, hosts }`, or null when Tailscale is missing or would not
+ * answer (then nothing is known either way).
+ */
+export async function readFunnel({ exec = run, ms = 5000 } = {}) {
+  const serve = await tailscaleJson(['serve', 'status', '--json'], exec, ms)
+  if (!serve) return null
+  const hosts = parseFunnel(serve)
+  return { on: hosts.length > 0, hosts }
+}

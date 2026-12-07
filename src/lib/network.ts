@@ -67,6 +67,15 @@ export type NetState = {
     limits: { maxConcurrentSessions: number; connectionTimeoutSeconds: number; sessionIdleTimeoutMinutes: number; commandTimeoutSeconds: number }
     security: { allowUnencryptedVnc: boolean; auditSessions: boolean }
   }
+  /** Who may manage computers, and what about the Core's setup needs fixing. */
+  security: {
+    managers: string[]
+    managersFrom: 'settings' | 'tailscale' | null
+    problem: string | null
+    credentials: string[]
+    auditChained: boolean
+    limits: { maxSessionMinutes: number; maxAuthFailures: number; authLockoutMinutes: number; maxViewersPerDesktop: number }
+  } | null
 }
 
 export type AuditEvent = { at: string; event: string; device?: string; protocol?: string; [k: string]: unknown }

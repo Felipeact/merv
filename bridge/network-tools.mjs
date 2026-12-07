@@ -101,9 +101,10 @@ export function describeDevice(r, sessions = []) {
  *   access: ReturnType<import('./remote-access.mjs').makeRemoteAccess>,
  *   desktop?: ReturnType<import('./remote-desktop.mjs').makeRemoteDesktop> | null,
  *   sessions: ReturnType<import('./device-security.mjs').makeSessions>,
- *   allowWrites?: boolean, hereAppId?: () => string | null, who?: string }} deps
+ *   allowWrites?: boolean, hereAppId?: () => string | null, who?: string,
+ *   authorize?: () => Promise<{ ok: boolean, error?: string }> }} deps
  */
-export function networkServer({ network, access, desktop = null, sessions, allowWrites = false, hereAppId = () => null, who = 'MERV' }) {
+export function networkServer({ network, access, desktop = null, sessions, allowWrites = false, hereAppId = () => null, who = 'MERV', authorize = async () => ({ ok: true }) }) {
   const computer = z.string().describe('The device, by name, host name or address (see list_computers).')
 
   async function pick(name) {
@@ -344,6 +345,14 @@ export function networkServer({ network, access, desktop = null, sessions, allow
       'The user\'s devices on their own networks (LAN, VPN, Tailscale): discovery, inspection, and remote ' +
       'management of enrolled computers through services they already run (SSH, RDP, VNC), with no MERV installed on them.',
     alwaysLoad: true,
-    tools,
+    // Every tool asks first whether whoever is talking may manage computers
+    // (network-auth.mjs): looking at the network included.
+    tools: tools.map((t) => ({
+      ...t,
+      handler: async (args, extra) => {
+        const a = await authorize()
+        return a.ok ? t.handler(args, extra) : refuse(a.error)
+      },
+    })),
   })
 }

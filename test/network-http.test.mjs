@@ -88,7 +88,7 @@ test('net http: POSTs need an Origin, a known device, and actions on to take con
   const v = await call(w.handle, 'POST', '/net/view', { id, control: true })
   assert.equal(v.data.ticket, 'T1')
   assert.equal(v.data.control, false, 'actions off: watching only, whatever the page asks')
-  assert.deepEqual(w.calls.at(-1), ['ticket', { control: false }])
+  assert.deepEqual(w.calls.at(-1), ['ticket', { control: false, by: null }])
   assert.equal(w.calls.find((c) => c[0] === 'desktop')[2].identity, 'the dashboard')
   const s = await call(w.handle, 'POST', '/net/connect', { id, protocol: 'ssh' })
   assert.equal(s.data.session.protocol, 'ssh')

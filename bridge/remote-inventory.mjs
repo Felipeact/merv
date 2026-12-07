@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { discoverLan, identify, probePort } from './lan-discovery.mjs'
-import { PATHS } from './device-security.mjs'
+import { PATHS, fileProblem } from './device-security.mjs'
 import { sameMachine } from './tailnet.mjs'
 
 /**
@@ -109,7 +109,10 @@ export function parseComputers(raw) {
   return { computers, problems }
 }
 
-export function loadComputers({ path = PATHS.computers, read = (p) => readFileSync(p, 'utf8') } = {}) {
+export function loadComputers({ path = PATHS.computers, read = (p) => readFileSync(p, 'utf8'), checkFile = fileProblem } = {}) {
+  // An inventory the service could have written itself grants nothing.
+  const loose = checkFile(path, 'admin')
+  if (loose) return { computers: [], problems: [`No computer is treated as enrolled: ${loose} Fix it with merv-core doctor --fix.`], path }
   try {
     return { ...parseComputers(JSON.parse(read(path))), path }
   } catch (err) {

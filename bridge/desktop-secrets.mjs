@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileProblem } from './device-security.mjs'
 
 /**
  * Remote-desktop passwords (RDP and VNC have no keys the way SSH does).
@@ -79,7 +80,10 @@ function readStore(path) {
  * A computer's stored desktop password, or why there is none.
  * @returns {{ password?: string, error?: string }}
  */
-export function loadDesktopSecret(name, protocol, { store = SECRET_PATHS.store, keyPath = SECRET_PATHS.key } = {}) {
+export function loadDesktopSecret(name, protocol, { store = SECRET_PATHS.store, keyPath = SECRET_PATHS.key, checkFile = fileProblem } = {}) {
+  // Loose permissions mean someone else may have read or replaced them: not used until fixed.
+  const loose = checkFile(store, 'sealed') ?? checkFile(keyPath, 'private')
+  if (loose) return { error: `The stored desktop passwords are not used: ${loose} Fix it on the Core with merv-core doctor --fix.` }
   let entry
   try {
     entry = readStore(store).secrets[`${String(name).toLowerCase()}/${protocol}`]

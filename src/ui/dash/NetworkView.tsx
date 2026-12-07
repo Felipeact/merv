@@ -439,7 +439,11 @@ export function NetworkView() {
         </>
       }
     >
-      {error && !state && <Panel><p className="empty">The network list is not available: {error}</p></Panel>}
+      {error && !state && (
+        <Panel>
+          <p className="empty">The network list is not available: {error}</p>
+        </Panel>
+      )}
 
       <div className="net-stats">
         {[
@@ -547,9 +551,31 @@ export function NetworkView() {
             </Fact>
             <Fact k="MERV's actions">{state.writes ? 'on: commands and remote-desktop control allowed' : 'off: looking only'}</Fact>
             {state.problems.length > 0 && <Fact k="Notes">{state.problems.join(' ')}</Fact>}
+            {state.security && (
+              <>
+                <Fact k="Who may manage">
+                  {state.security.managers.length
+                    ? state.security.managers.map((m) => (m === '*' ? 'anyone on your tailnet' : m)).join(', ') +
+                      (state.security.managersFrom === 'tailscale' ? " (this Core's Tailscale user)" : '')
+                    : 'nobody from another device (security.managers is empty and Tailscale did not say)'}
+                  {' · and anyone at the Core itself'}
+                </Fact>
+                <Fact k="Limits">
+                  {`${state.settings.limits.maxConcurrentSessions} sessions at once · ${state.settings.limits.sessionIdleTimeoutMinutes} min idle · ${state.security.limits.maxSessionMinutes / 60} h at most · ` +
+                    `${state.security.limits.maxAuthFailures} failed sign-ins lock a computer out for ${state.security.limits.authLockoutMinutes} min · ` +
+                    `${state.security.limits.maxViewersPerDesktop} viewer${state.security.limits.maxViewersPerDesktop === 1 ? '' : 's'} per desktop`}
+                </Fact>
+                {(state.security.problem || state.security.credentials.length > 0) && (
+                  <Fact k="Needs fixing">
+                    <span className="net-warn">{[state.security.problem, ...state.security.credentials].filter(Boolean).join(' ')}</span>
+                  </Fact>
+                )}
+              </>
+            )}
           </dl>
           <p className="net-small">
-            Only private, VPN and Tailscale addresses are ever looked at. Settings: merv-core network edit on the Core.
+            Only private, VPN and Tailscale addresses are ever looked at. Every action is in the audit log, hash-chained
+            (merv-core audit verify). Settings: merv-core network edit; a full check: merv-core doctor, on the Core.
           </p>
         </Panel>
       )}

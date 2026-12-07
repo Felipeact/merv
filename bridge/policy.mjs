@@ -232,7 +232,9 @@ const PATH_FIELDS = {
  * but MERV_FILE_ROOTS can widen the roots to the whole home directory, and a
  * page MERV has just read is exactly the thing that would ask for them.
  */
-const SECRET_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.claude', '.config/gh', '.config/gcloud']
+const SECRET_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.claude', '.config/gh', '.config/gcloud', '.merv/ssh']
+// MERV's own private files; the rest of ~/.merv (the workspace) is MERV's to use.
+const MERV_PRIVATE = /^\.merv\/(secret\.key|lock\.json|ask-token|audit\.log)/
 const SECRET_FILES = /^(\.env(\..*)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.claude\.json|id_[a-z0-9]+|.*\.(pem|key|p12|pfx|kdbx))$/i
 
 /**
@@ -302,12 +304,37 @@ export function pathProblem(target, { cwd, roots }) {
   if (inside(home, real)) {
     // Lower-cased: on a case-insensitive volume ~/.SSH is ~/.ssh.
     const rel = relative(home, real).split(sep).join('/').toLowerCase()
-    if (SECRET_DIRS.some((d) => rel === d || rel.startsWith(d + '/'))) {
+    if (SECRET_DIRS.some((d) => rel === d || rel.startsWith(d + '/')) || MERV_PRIVATE.test(rel)) {
       return `${target} holds credentials`
     }
   }
   if (SECRET_FILES.test(basename(real))) return `${target} holds credentials`
   return null
+}
+
+/**
+ * MERV's own credentials and records, by name, for the shell.
+ *
+ * The shell runs as the same user as the bridge, so it could read the key
+ * that decrypts the remote-desktop passwords, MERV's SSH key, the lock and
+ * the phone token, or rewrite the audit log. A command that names any of them
+ * is refused. This is a guard against MERV being talked into it (by a page,
+ * a message), not a wall: a shell can always spell a path some other way, so
+ * the real boundary is keeping actions off (merv-core actions off) when that
+ * matters.
+ */
+const PROTECTED_IN_SHELL = [
+  /secret\.key/i,
+  /desktop-secrets/i,
+  /\.merv[\\/]+(ssh|lock\.json|ask-token|audit\.log)/i,
+  /MERV_SECRET_KEY|MERV_DESKTOP_SECRETS|MERV_AUDIT_LOG|MERV_SSH_KEY/,
+  /\/etc\/merv\/known_hosts/i,
+]
+
+/** Why a shell command may not run, or null. */
+export function commandProblem(command) {
+  const c = String(command ?? '')
+  return PROTECTED_IN_SHELL.some((re) => re.test(c)) ? "that command touches MERV's own credentials or audit log" : null
 }
 
 /**
@@ -329,6 +356,10 @@ export function checkToolUse(name, input, { allowWrites = false, cwd, roots }) {
   }
   for (const field of PATH_FIELDS[name] ?? []) {
     const problem = pathProblem(input?.[field], { cwd, roots })
+    if (problem) return { allow: false, reason: `Blocked: ${problem}.` }
+  }
+  if (name === 'Bash') {
+    const problem = commandProblem(input?.command)
     if (problem) return { allow: false, reason: `Blocked: ${problem}.` }
   }
   if (name === 'WebFetch') {

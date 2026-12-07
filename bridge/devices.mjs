@@ -104,7 +104,7 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * view, through guacd on the Core.
  * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: object | null, desktop?: object | null }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null, desktop = null } = {}) {
+export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null, desktop = null, netAuth = async () => ({ ok: true, login: null }) } = {}) {
   const computer = z
     .union([z.string(), z.null()])
     .optional()
@@ -141,6 +141,8 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
   }
 
   async function desktopScreenshot(r) {
+    const a = await netAuth()
+    if (!a.ok) return refuse(a.error)
     const s = await desktop.screenshot(r, { identity: from || 'MERV' })
     if (s.error) return refuse(s.error)
     const data = s.shot.data.toString('base64')
@@ -233,10 +235,13 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
    */
   async function startDesktopLive(r) {
     stopLive()
+    const a = await netAuth()
+    if (!a.ok) return refuse(a.error)
     const s = await desktop.start(r, { identity: from || 'MERV' })
     if (s.error) return refuse(s.error)
+    if (desktop.viewerRoom && !desktop.viewerRoom(r)) return refuse(`${r.name}'s remote desktop already has as many people watching as the settings allow (limits.maxViewersPerDesktop).`)
     const control = allowWrites
-    const ticket = desktop.ticket(r, { control })
+    const ticket = desktop.ticket(r, { control, by: a.login ?? null })
     if (!ticket) return refuse(`The remote desktop of ${r.name} closed before the view could open.`)
     live = { desktop: r }
     show({

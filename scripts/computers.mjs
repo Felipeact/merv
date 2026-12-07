@@ -13,8 +13,10 @@
  *   test NAME                       sign in once (SSH with MERV's key, and its remote
  *                                   desktop), as the service user
  *   ssh-key [rotate]                MERV Core's public key, made if missing
- *   audit [N]                       the last N audit events
+ *   audit [N] | audit verify        the last N audit events / check the log's hash chain
  *   network check | init            check the settings file / write the defaults
+ *   doctor                          check permissions, the audit log, who may manage
+ *                                   computers, and that nothing is on the internet
  *
  * enroll, unenroll and network init write to /etc/merv and run as root (the
  * merv-core wrapper uses sudo); the MERV service cannot write there, so MERV
@@ -27,11 +29,13 @@ import { hostname, networkInterfaces } from 'node:os'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { DEFAULT_CONFIG, NETWORK_CONFIG_PATH, loadConfig, isManagedAddress } from '../bridge/network-config.mjs'
-import { PATHS, makeAudit, makeSessions, vetHost } from '../bridge/device-security.mjs'
+import { PATHS, credentialProblems, makeAudit, makeSessions, verifyAudit, vetHost } from '../bridge/device-security.mjs'
 import { loadComputers, makeNetwork, normName, parseComputers } from '../bridge/remote-inventory.mjs'
 import { hostAlias, makeRemoteAccess } from '../bridge/remote-access.mjs'
 import { makeRemoteDesktop, normFingerprint, rdpCertificate } from '../bridge/remote-desktop.mjs'
-import { removeDesktopSecrets, storeDesktopSecret } from '../bridge/desktop-secrets.mjs'
+import { SECRET_PATHS, removeDesktopSecrets, storeDesktopSecret } from '../bridge/desktop-secrets.mjs'
+import { makeNetworkGuard } from '../bridge/network-auth.mjs'
+import { readFunnel, readTailnetOwner } from '../bridge/tailnet.mjs'
 
 const [cmd, ...rest] = process.argv.slice(2)
 const die = (msg) => {
@@ -406,11 +410,21 @@ function sshKey(args) {
 }
 
 function audit(args) {
+  if (args[0] === 'verify') {
+    const { config } = loadConfig()
+    const r = verifyAudit(PATHS.audit, { keep: config.limits.auditLogFiles })
+    if (r.ok) console.log(`The audit log is intact: ${r.count} events, each following the one before.`)
+    else {
+      console.log(`The audit log has been changed: ${r.file}, line ${r.line}: ${r.reason}.`)
+      process.exitCode = 2
+    }
+    return
+  }
   const n = Number(args[0]) || 30
   const events = makeAudit().tail(n)
   if (!events.length) console.log(`No audit events yet (${PATHS.audit}).`)
   for (const e of events) {
-    const { at, event, ...rest } = e
+    const { at, event, prev, ...rest } = e
     console.log(`${at.replace('T', ' ').slice(0, 19)}  ${event.padEnd(18)} ${Object.entries(rest).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' ')}`)
   }
 }
@@ -431,7 +445,48 @@ function network(args) {
   if (problems.length) process.exitCode = 2
 }
 
+/** Everything `merv-core doctor` checks from inside MERV (the wrapper adds the system side). */
+async function doctor() {
+  let bad = 0
+  const ok = (m) => console.log(`  ok  ${m}`)
+  const warn = (m) => {
+    bad++
+    console.log(`  !   ${m}`)
+  }
+  const { config, problems, found, path } = loadConfig()
+  if (problems.length) for (const p of problems) warn(`settings: ${p}`)
+  else ok(found ? `network settings valid (${path})` : 'network settings: the defaults (no file)')
+
+  const perms = credentialProblems({ extra: [[SECRET_PATHS.store, 'sealed'], [SECRET_PATHS.key, 'private'], [NETWORK_CONFIG_PATH, 'admin']] })
+  if (perms.length) for (const p of perms) warn(p)
+  else ok('credential and enrollment files: permissions right')
+
+  const a = verifyAudit(PATHS.audit, { keep: config.limits.auditLogFiles })
+  if (a.ok) ok(`audit log intact (${a.count} events)`)
+  else warn(`audit log changed: ${a.file}, line ${a.line}: ${a.reason}`)
+
+  const guard = makeNetworkGuard({
+    config,
+    owner: () => readTailnetOwner(),
+    funnel: () => readFunnel(),
+    bridgeHost: process.env.MERV_BRIDGE_HOST?.trim() || '127.0.0.1',
+    guacdHost: process.env.MERV_GUACD_HOST?.trim() || '127.0.0.1',
+  })
+  const d = await guard.describe()
+  if (d.problem) warn(d.problem)
+  else ok('bridge and remote desktop gateway on loopback; Tailscale Funnel off')
+  if (d.managers.length) {
+    ok(`may manage computers from other devices: ${d.managers.join(', ')}${d.managersFrom === 'tailscale' ? " (this Core's Tailscale user; security.managers to change)" : ''}`)
+  } else warn('nobody may manage computers from other devices: Tailscale did not say who owns this Core; set security.managers')
+  const l = config.limits
+  ok(`limits: ${l.maxConcurrentSessions} sessions, ${l.sessionIdleTimeoutMinutes} min idle, ${l.maxSessionMinutes} min at most, lockout after ${l.maxAuthFailures} failed sign-ins for ${l.authLockoutMinutes} min`)
+  if (bad) process.exitCode = 2
+}
+
 switch (cmd) {
+  case 'doctor':
+    await doctor()
+    break
   case 'list':
   case undefined:
     list()

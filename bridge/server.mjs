@@ -47,9 +47,12 @@ import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
-import { readTailnet } from './tailnet.mjs'
-import { loadConfig as loadNetworkConfig } from './network-config.mjs'
-import { makeAudit, makeSessions } from './device-security.mjs'
+import { readFunnel, readTailnet, readTailnetOwner } from './tailnet.mjs'
+import { loadConfig as loadNetworkConfig, NETWORK_CONFIG_PATH } from './network-config.mjs'
+import { PATHS as DEVICE_PATHS, credentialProblems, makeAudit, makeSessions } from './device-security.mjs'
+import { SECRET_PATHS } from './desktop-secrets.mjs'
+import { makeNetworkGuard, principalOf } from './network-auth.mjs'
+import { closeStaleMasters } from './remote-access.mjs'
 import { makeNetwork } from './remote-inventory.mjs'
 import { makeRemoteAccess } from './remote-access.mjs'
 import { makeRemoteDesktop } from './remote-desktop.mjs'
@@ -298,11 +301,56 @@ const DEVICES = makeDevices()
  */
 const NETWORK_CONFIG = loadNetworkConfig()
 for (const p of NETWORK_CONFIG.problems) console.warn(`[merv] network settings (${NETWORK_CONFIG.path}): ${p}`)
-const AUDIT = makeAudit({ enabled: NETWORK_CONFIG.config.security.auditSessions })
+const NET_LIMITS = NETWORK_CONFIG.config.limits
+// Rotated, hash-chained, and summarised in the service log (device-security.mjs).
+const AUDIT = makeAudit({
+  enabled: NETWORK_CONFIG.config.security.auditSessions,
+  maxBytes: NET_LIMITS.auditLogMaxMB * 1024 * 1024,
+  keep: NET_LIMITS.auditLogFiles,
+  mirror: (line) => console.log(line),
+})
 const SESSIONS = makeSessions({
-  max: NETWORK_CONFIG.config.limits.maxConcurrentSessions,
-  idleMs: NETWORK_CONFIG.config.limits.sessionIdleTimeoutMinutes * 60_000,
+  max: NET_LIMITS.maxConcurrentSessions,
+  idleMs: NET_LIMITS.sessionIdleTimeoutMinutes * 60_000,
+  maxMs: NET_LIMITS.maxSessionMinutes * 60_000,
+  maxAuthFailures: NET_LIMITS.maxAuthFailures,
+  lockoutMs: NET_LIMITS.authLockoutMinutes * 60_000,
   audit: AUDIT,
+})
+// Who may manage computers, and whether anyone may right now (network-auth.mjs).
+const NET_GUARD = makeNetworkGuard({
+  config: NETWORK_CONFIG.config,
+  owner: () => readTailnetOwner(),
+  funnel: () => readFunnel(),
+  bridgeHost: HOST,
+  guacdHost: process.env.MERV_GUACD_HOST?.trim() || '127.0.0.1',
+  audit: AUDIT,
+})
+const principal = (req) => principalOf(req, { tailnetOrigins: EXTRA_ORIGINS })
+const netAuthFor = (req) => {
+  const p = principal(req)
+  let decided = null
+  // Asked again after a minute: the settings around it (Funnel) can change.
+  return () => {
+    if (!decided || Date.now() - decided.at > 60_000) decided = { at: Date.now(), result: NET_GUARD.authorize(p) }
+    return decided.result
+  }
+}
+const CREDENTIAL_FILES = [
+  [SECRET_PATHS.store, 'sealed'],
+  [SECRET_PATHS.key, 'private'],
+  [NETWORK_CONFIG_PATH, 'admin'],
+]
+const netSecurity = async () => ({
+  ...(await NET_GUARD.describe()),
+  credentials: credentialProblems({ extra: CREDENTIAL_FILES }),
+  auditChained: true,
+  limits: {
+    maxSessionMinutes: NET_LIMITS.maxSessionMinutes,
+    maxAuthFailures: NET_LIMITS.maxAuthFailures,
+    authLockoutMinutes: NET_LIMITS.authLockoutMinutes,
+    maxViewersPerDesktop: NET_LIMITS.maxViewersPerDesktop,
+  },
 })
 const NETWORK = makeNetwork({
   config: NETWORK_CONFIG.config,
@@ -323,13 +371,43 @@ const handleNetwork = makeNetworkHttp({
   sessions: SESSIONS,
   audit: AUDIT,
   allowWrites: ALLOW_WRITES,
+  authorize: (req, path) => NET_GUARD.authorize(principal(req), { what: `the Network & Devices page (${path})` }),
+  security: netSecurity,
 })
 // Keep the inventory fresh in the background on the Core, where it matters.
-if (!DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)) NETWORK.start()
+const NETWORK_ON = !DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)
+if (NETWORK_ON) {
+  NETWORK.start()
+  for (const p of credentialProblems({ extra: CREDENTIAL_FILES })) console.warn(`[merv] permissions: ${p} (merv-core doctor --fix)`)
+  // SSH sessions from before a restart are nobody's now: close them rather
+  // than leave connections open that no list shows.
+  void closeStaleMasters().then((n) => n && console.log(`[merv] closed ${n} SSH session${n === 1 ? '' : 's'} left from before the restart`))
+  void NET_GUARD.problem().then((p) => p && console.warn(`[merv] remote management is off: ${p}`))
+  void AUDIT.log('service-start', { writes: ALLOW_WRITES })
+}
+// Stopping (systemd, Ctrl-C): close every remote session properly and say so
+// in the audit log, rather than leave connections behind for the next start.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, () => {
+    setTimeout(() => process.exit(0), 3000).unref()
+    try {
+      REMOTE_DESKTOP.stopAll()
+      SESSIONS.endAll('MERV is shutting down')
+    } catch {}
+    const logged = NETWORK_ON ? AUDIT.log('service-stop', { signal: sig }) : Promise.resolve()
+    // A moment for ssh -O exit to reach the computers.
+    void logged.then(() => setTimeout(() => process.exit(0), 500))
+  })
+}
 const networkTools = (opts = {}) =>
   DISABLED.has('network')
     ? {}
     : { merv_network: networkServer({ network: NETWORK, access: REMOTE, desktop: REMOTE_DESKTOP, sessions: SESSIONS, allowWrites: ALLOW_WRITES, ...opts }) }
+/** "the phone" → "the phone (name@example.com)", for sessions and the audit log. */
+const withLogin = (who, req) => {
+  const login = principal(req).login
+  return login ? `${who} (${login})` : who
+}
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -1096,7 +1174,7 @@ const handleRequest = async (req, res) => {
     if (isGoodbye(question)) return send({ say: 'Anytime.', more: false })
     // One at a time: two phones, or a retry while the first is still running,
     // should queue rather than race two agents over the same dashboard.
-    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear }))
+    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear, netAuth: netAuthFor(req), who: withLogin('a question by voice from the phone', req) }))
     askQueue = run.catch(() => {})
     try {
       const answer = await run
@@ -1528,7 +1606,7 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
-async function answerHeadless(question, { actions = false, wear = 'phone' } = {}) {
+async function answerHeadless(question, { actions = false, wear = 'phone', netAuth = async () => ({ ok: true, login: null }), who = 'a question by voice from the phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
   let shortcut = null
@@ -1562,8 +1640,8 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK, desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP }) }),
-          ...networkTools({ who: 'a question by voice from the phone' }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK, desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP, netAuth }) }),
+          ...networkTools({ who, authorize: netAuth }),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -1723,16 +1801,25 @@ function localAsked(socket) {
 wss.on('connection', (socket, req) => {
   const reqUrl = new URL(req.url ?? '/', 'http://bridge')
   if (reqUrl.pathname === '/desktop') {
-    REMOTE_DESKTOP.attachViewer(socket, reqUrl.searchParams.get('ticket') ?? '', {
-      width: Number(reqUrl.searchParams.get('width')) || 1280,
-      height: Number(reqUrl.searchParams.get('height')) || 800,
-    }).catch((err) => {
+    const who = principal(req)
+    NET_GUARD.authorize(who, { what: 'a remote desktop live view' })
+      .then((a) => {
+        if (!a.ok) return socket.close(4403, '771') // CLIENT_FORBIDDEN
+        return REMOTE_DESKTOP.attachViewer(socket, reqUrl.searchParams.get('ticket') ?? '', {
+          width: Number(reqUrl.searchParams.get('width')) || 1280,
+          height: Number(reqUrl.searchParams.get('height')) || 800,
+          by: who.login,
+        })
+      })
+      .catch((err) => {
       console.warn('[merv] desktop live view failed:', err?.message ?? err)
       socket.close(1011, '512')
     })
     return
   }
   const isPhone = fromPhone(req)
+  // Whether this screen may manage other computers (network-auth.mjs).
+  const netAuth = netAuthFor(req)
   if (!isPhone) {
     localSockets.add(socket)
     socket.on('close', () => {
@@ -1956,10 +2043,11 @@ wss.on('connection', (socket, req) => {
                 tailnet: () => readTailnet(),
                 network: DISABLED.has('network') ? null : NETWORK,
                 desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP,
+                netAuth,
               })),
             }),
         // The rest of their devices: discovery, and SSH to enrolled computers.
-        ...networkTools({ hereAppId: () => deviceId, who: isPhone ? 'the phone' : 'a MERV screen' }),
+        ...networkTools({ hereAppId: () => deviceId, who: withLogin(isPhone ? 'the phone' : 'a MERV screen', req), authorize: netAuth }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')

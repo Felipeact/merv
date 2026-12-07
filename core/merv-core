@@ -7,6 +7,7 @@ CONF=/etc/merv/install.conf
 # shellcheck disable=SC1090
 . "$CONF"
 ENV_FILE=/etc/merv/core.env
+MERV_DATA="$MERV_HOME_DIR/.merv"
 export PATH="$MERV_NODE/bin:$PATH"
 
 as_user() {
@@ -42,8 +43,138 @@ info() {
   echo
 }
 
+# The service, written by the installer and again by every update, so a
+# hardened unit reaches Cores installed before it. MERV runs as its own user
+# with no way to gain privileges (no sudo from his shell), a private /tmp, the
+# system's own files read-only, and files it creates private to it.
+write_units() {
+  root tee /etc/systemd/system/merv-core.service >/dev/null <<EOF
+[Unit]
+Description=MERV Core (always-on assistant)
+After=network-online.target tailscaled.service guacd.service
+Wants=network-online.target
+
+[Service]
+User=$MERV_USER
+Environment=HOME=$MERV_HOME_DIR
+Environment=PATH=$MERV_NODE/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/merv/core.env
+WorkingDirectory=$MERV_APP
+ExecStart=$MERV_NODE/bin/node scripts/core.mjs
+Restart=always
+RestartSec=10
+# Remote sessions are closed and logged on the way down (bridge/server.mjs).
+KillSignal=SIGTERM
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  root tee /etc/systemd/system/merv-core-update.service >/dev/null <<'EOF'
+[Unit]
+Description=Update MERV Core
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/merv-core update --quiet
+EOF
+  root tee /etc/systemd/system/merv-core-update.timer >/dev/null <<'EOF'
+[Unit]
+Description=Update MERV Core every night
+
+[Timer]
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  root systemctl daemon-reload
+}
+
+# Who owns what (bridge/device-security.mjs, fileProblem): what grants control
+# is root's, the credentials are the service user's alone, and the encrypted
+# desktop passwords are root's to write and the service group's to read.
+fix_permissions() {
+  local group f
+  group="$(id -gn "$MERV_USER")"
+  root mkdir -p /etc/merv
+  for f in /etc/merv/computers.json /etc/merv/known_hosts /etc/merv/network-management.json /etc/merv/install.conf /etc/merv/core.env; do
+    if root test -e "$f"; then root chown root:root "$f"; root chmod 0644 "$f"; fi
+  done
+  if root test -e /etc/merv/desktop-secrets.json; then
+    root chown "root:$group" /etc/merv/desktop-secrets.json
+    root chmod 0640 /etc/merv/desktop-secrets.json
+  fi
+  if root test -d "$MERV_DATA"; then
+    root chown -R "$MERV_USER:$group" "$MERV_DATA"
+    root chmod 0700 "$MERV_DATA"
+    if root test -d "$MERV_DATA/ssh"; then root chmod 0700 "$MERV_DATA/ssh"; fi
+    for f in "$MERV_DATA/secret.key" "$MERV_DATA/ssh/id_ed25519" "$MERV_DATA/audit.log" "$MERV_DATA"/audit.log.* "$MERV_DATA/lock.json" "$MERV_DATA/ask-token"; do
+      if root test -e "$f"; then root chmod 0600 "$f"; fi
+    done
+  fi
+  return 0
+}
+
+# Listening anywhere but loopback on this port?
+beyond_loopback() { ss -Hltn "sport = :$1" 2>/dev/null | awk '{print $4}' | grep -vqE '^(127\.|\[::1\]|::1)'; }
+
+# The system side of `merv-core doctor`; MERV's own checks follow.
+doctor() {
+  local bad=0 port
+  if [ "${1:-}" = "--fix" ]; then fix_permissions; echo "Permissions fixed."; fi
+  echo
+  if systemctl is-active -q merv-core; then echo "  ok  service running"; else echo "  !   service not running (merv-core logs)"; bad=1; fi
+  if grep -q '^NoNewPrivileges=yes' /etc/systemd/system/merv-core.service 2>/dev/null; then echo "  ok  service hardened"; else echo "  !   the service file is the old one (merv-core units writes the new one)"; bad=1; fi
+  port="$(grep -E '^MERV_BRIDGE_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 || true)"
+  if beyond_loopback "${port:-8787}"; then echo "  !   the bridge is listening beyond loopback (port ${port:-8787})"; bad=1; else echo "  ok  bridge on loopback only"; fi
+  if command -v guacd >/dev/null 2>&1; then
+    if beyond_loopback 4822; then echo "  !   guacd is listening beyond loopback (merv-core desktop setup)"; bad=1; else echo "  ok  remote desktop gateway on loopback only"; fi
+  fi
+  if tailscale serve status --json 2>/dev/null | jq -e '(.AllowFunnel // {}) | to_entries | any(.value)' >/dev/null 2>&1; then
+    echo "  !   Tailscale Funnel is ON: MERV is on the public internet. Turn it off: tailscale funnel reset"; bad=1
+  else echo "  ok  Tailscale Funnel off (shared on your tailnet only)"; fi
+  as_user_mc doctor || bad=1
+  echo
+  if [ "$bad" = 0 ]; then echo "Everything checks out."; else echo "Fix what is marked ! (merv-core doctor --fix sorts out permissions)."; fi
+  return "$bad"
+}
+
+build() {
+  (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error) &&
+    (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
+}
+
+# Up and answering on its own port, within a minute and a half.
+healthy() {
+  local port i
+  port="$(grep -E '^MERV_BRIDGE_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 || true)"
+  for i in $(seq 1 45); do
+    sleep 2
+    systemctl is-active -q merv-core || continue
+    node -e "fetch('http://127.0.0.1:${port:-8787}/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" && return 0
+  done
+  return 1
+}
+
 update() {
-  local quiet="${1:-}" before after
+  local quiet="${1:-}" before after why="" failed_file="$MERV_DATA/update-failed"
   before="$(git -C "$MERV_APP" rev-parse HEAD)"
   as_user git -C "$MERV_APP" fetch -q origin "$MERV_BRANCH"
   after="$(git -C "$MERV_APP" rev-parse "origin/$MERV_BRANCH")"
@@ -51,24 +182,52 @@ update() {
     [ "$quiet" = "--quiet" ] || echo "MERV Core is up to date ($(git -C "$MERV_APP" rev-parse --short HEAD))."
     return 0
   fi
+  # The nightly run doesn't retry a version that already failed; by hand it does.
+  if [ "$quiet" = "--quiet" ] && [ "$(cat "$failed_file" 2>/dev/null || true)" = "$after" ]; then
+    echo "Skipping ${after:0:7}: it failed to update before (merv-core update tries again)."
+    return 0
+  fi
   echo "Updating MERV Core ${before:0:7} -> ${after:0:7}"
-  as_user git -C "$MERV_APP" merge -q --ff-only "origin/$MERV_BRANCH"
-  (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error)
-  (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
-  # The service file may have changed with the update.
-  root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
+  if ! as_user git -C "$MERV_APP" merge -q --ff-only "origin/$MERV_BRANCH"; then
+    echo "The update could not be applied (local changes in $MERV_APP?). Nothing was changed."
+    return 1
+  fi
+  build || why="it did not build"
+  if [ -z "$why" ]; then
+    root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
+    # The rest is the new version's to do, with its own merv-core.
+    /usr/local/bin/merv-core finish-update || why="it did not start"
+  fi
+  if [ -n "$why" ]; then
+    # Back to the version that worked, as it was. Settings and data are untouched.
+    echo "The update failed ($why); going back to ${before:0:7}."
+    as_user git -C "$MERV_APP" reset -q --hard "$before"
+    build || echo "Rebuilding ${before:0:7} failed too; see merv-core logs."
+    root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
+    root systemctl restart merv-core
+    echo "$after" | as_user tee "$failed_file" >/dev/null || true
+    return 1
+  fi
+  as_user rm -f "$failed_file"
+  echo "Updated and restarted."
+}
+
+# After an update is built: what the new version needs, then a restart that
+# has to come up healthy, or update() puts the old version back.
+finish_update() {
+  write_units
+  fix_permissions
   # Cores installed before remote management get its settings file.
   [ -f /etc/merv/network-management.json ] || as_root_mc network init >/dev/null || true
   # ... and the remote desktop gateway, once.
-  command -v guacd >/dev/null 2>&1 || desktop_gateway || echo "Could not install the remote desktop gateway; merv-core desktop setup to try again." 
+  command -v guacd >/dev/null 2>&1 || desktop_gateway || echo "Could not install the remote desktop gateway; merv-core desktop setup to try again."
   root systemctl restart merv-core
-  echo "Updated and restarted."
+  healthy
 }
 
 # Remote management of other computers (scripts/computers.mjs). Enrolling
 # writes to /etc/merv, so it runs as root; MERV's own key and the audit log
 # belong to the service user.
-MERV_DATA="$MERV_HOME_DIR/.merv"
 computers_script() { echo "$MERV_APP/scripts/computers.mjs"; }
 as_root_mc() {
   local rc=0
@@ -152,6 +311,9 @@ case "${1:-help}" in
   stop) root systemctl stop merv-core && echo "Stopped (starts again at boot; merv-core start to start now)." ;;
   start) root systemctl start merv-core && echo "Started." ;;
   update) update "${2:-}" ;;
+  finish-update) finish_update ;;
+  write-units) write_units ;;
+  fix-permissions) fix_permissions ;;
   login) as_user claude ;;
   actions) actions "${2:-}" ;;
   lock-reset) lock_reset ;;
@@ -166,6 +328,8 @@ case "${1:-help}" in
   unenroll) as_root_mc unenroll "${@:2}" && root systemctl restart merv-core ;;
   ssh-key) as_user_mc ssh-key "${@:2}" ;;
   audit) as_user_mc audit "${2:-30}" ;;
+  doctor) doctor "${2:-}" ;;
+  units) write_units && root systemctl restart merv-core && echo "Service files written and MERV Core restarted." ;;
   network)
     case "${2:-check}" in
       init) as_root_mc network init ;;
@@ -182,7 +346,9 @@ merv-core — MERV Core on this mini PC
   logs [N]        follow the log (Ctrl-C to stop)
   restart         restart MERV Core
   stop | start    stop or start it
-  update          update now (it also updates itself every night)
+  update          update now (it also updates itself every night; a failed update
+                  is undone and the previous version restarted)
+  units           rewrite the service files (hardened) and restart
   login           sign in to Claude again (if MERV says he's signed out)
   actions on|off  let MERV act (run phone Shortcuts, shell, files) or only answer
   lock-reset      forget the code, face and voice; MERV asks for them again
@@ -198,7 +364,9 @@ merv-core — MERV Core on this mini PC
   unenroll NAME             stop managing it (and forget its keys and passwords)
   computers [test NAME]     the enrolled computers / check MERV can sign in
   network [check|init|edit] the network settings (/etc/merv/network-management.json)
-  audit [N]                 the last N remote-access events
+  audit [N] | audit verify  the last N remote-access events / check nobody changed the log
+  doctor [--fix]            check the Core's security setup (permissions, loopback only, Funnel
+                            off, who may manage computers); --fix corrects file permissions
   settings        edit /etc/merv/core.env, then restart
 HELP
     ;;

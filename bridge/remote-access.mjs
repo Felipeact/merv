@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { PATHS, hasSshKey, pinnedKeys, vetHost } from './device-security.mjs'
+import { PATHS, fileProblem, hasSshKey, pinnedKeys, vetHost } from './device-security.mjs'
 
 /**
  * Reaching an enrolled computer through a service it already runs, so it
@@ -153,6 +153,28 @@ export function runSsh(args, { timeoutMs = 60_000, maxBytes = MAX_OUTPUT, spawnF
   })
 }
 
+/**
+ * Close SSH control connections left from before a restart. They belong to no
+ * session MERV knows of, so nothing would list them or close them when idle
+ * (ControlPersist would, eventually). Returns how many were closed.
+ */
+export async function closeStaleMasters({ dir = PATHS.controlDir, run = runSsh, list = (d) => readdirSync(d), remove = (p) => rmSync(p, { force: true }) } = {}) {
+  let names = []
+  try {
+    names = list(dir)
+  } catch {
+    return 0
+  }
+  let closed = 0
+  for (const n of names) {
+    const p = join(dir, n)
+    const r = await run(['-F', '/dev/null', '-o', `ControlPath=${p}`, '-O', 'exit', 'merv-stale'], { timeoutMs: 5000 })
+    if (r.code === 0) closed++
+    remove(p)
+  }
+  return closed
+}
+
 // ---------------------------------------------------------------------------
 // System metrics, per platform: one command, parsed.
 
@@ -230,11 +252,15 @@ export function describeMetrics(m) {
  * computer is enrolled with SSH, its host key is pinned, MERV has a key, and
  * its address is inside the user's networks; then audits what happened.
  */
-export function makeRemoteAccess({ network, sessions, audit, config, run = runSsh, vet = vetHost, keyExists = hasSshKey, pinned = pinnedKeys, controlDir = PATHS.controlDir }) {
+export function makeRemoteAccess({ network, sessions, audit, config, run = runSsh, vet = vetHost, keyExists = hasSshKey, pinned = pinnedKeys, controlDir = PATHS.controlDir, checkFile = fileProblem }) {
   const limits = config.limits
 
   async function prepare(record) {
     if (!config.remoteAccess.ssh) return { error: 'SSH is turned off in the network settings on the Core.' }
+    const locked = record?.id ? sessions.lockedOut?.(record.id) : null
+    if (locked) return { error: locked }
+    const loose = checkFile(PATHS.knownHosts, 'admin')
+    if (loose) return { error: `MERV won't trust its pinned host keys: ${loose} Fix it on the Core with merv-core doctor --fix.` }
     const c = record?.enrolled
     if (!c) {
       return {
@@ -258,7 +284,10 @@ export function makeRemoteAccess({ network, sessions, audit, config, run = runSs
     const f = classifySsh(r.code, r.stderr, r.timedOut)
     if (f) {
       audit?.log(f.kind === 'auth' ? 'auth-failure' : 'connection-failure', { device: record.name, protocol: 'ssh', what, reason: f.kind })
-      if (f.kind === 'hostkey' || f.kind === 'auth') network?.forgetVerified(record.id)
+      if (f.kind === 'hostkey' || f.kind === 'auth') {
+        network?.forgetVerified(record.id)
+        sessions.authFailed?.(record.id, record.name)
+      }
     }
     return f
   }
@@ -309,6 +338,7 @@ export function makeRemoteAccess({ network, sessions, audit, config, run = runSs
         return { error: f?.message ?? `Could not connect (exit ${r.code}).` }
       }
       sessions.opened(made.session.id)
+      sessions.authOk?.(record.id)
       network?.markVerified(record.id, { platform: prep.computer.platform })
       audit?.log('auth-success', { device: record.name, protocol: 'ssh', user: prep.computer.ssh.user })
       return { session: made.session }
@@ -339,6 +369,7 @@ export function makeRemoteAccess({ network, sessions, audit, config, run = runSs
       if (s) sessions.touch(s.id)
       const f = failure(record, r, what)
       if (f && f.kind !== 'timeout') return { error: f.message }
+      if (!f) sessions.authOk?.(record.id)
       network?.markVerified(record.id, { platform: prep.computer.platform })
       if (what === 'command') audit?.log('terminal-result', { device: record.name, exit: r.code, ms: Date.now() - started, timedOut: r.timedOut || undefined })
       return { code: r.code, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, truncated: r.truncated, viaSession: Boolean(s) }
