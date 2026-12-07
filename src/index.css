@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@300;400;600&family=JetBrains+Mono:wght@300;400&display=swap');
 
 :root {
   /* The interface cyan. `--accent` is re-declared per phase and per panel;
@@ -6,7 +5,7 @@
   --interface: #00e5ff;
   --accent: var(--interface);
   --bg: #01060c;
-  font-family: 'Chakra Petch', system-ui, sans-serif;
+  font-family: Rajdhani, 'Chakra Petch', system-ui, sans-serif;
   color-scheme: dark;
 }
 
@@ -154,7 +153,7 @@ body::after {
   opacity: 0.82;
 }
 .rail-item.dim { opacity: 0.3; }
-.rail-item.mono { font-family: 'JetBrains Mono', monospace; letter-spacing: 0.1em; }
+.rail-item.mono { font-family: 'Share Tech Mono', 'JetBrains Mono', monospace; letter-spacing: 0.1em; }
 
 .tick {
   width: 5px;
@@ -333,7 +332,7 @@ body::after {
 }
 
 kbd {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   border: 1px solid currentColor;
   padding: 1px 5px;
   font-size: 9px;
@@ -527,7 +526,7 @@ kbd {
 
 .hud-idx {
   flex: 0 0 auto;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 9px;
   opacity: 0.45;
   padding-top: 2px;
@@ -703,7 +702,7 @@ kbd {
 
 .hud-metric {
   display: block;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 40px;
   line-height: 1;
   color: #eafaff;
@@ -883,7 +882,7 @@ kbd {
 .boot-bar-title {
   display: inline-flex;
   align-items: center;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: clamp(18px, 3.4vw, 40px);
   font-weight: 300;
   letter-spacing: 0.14em;
@@ -915,7 +914,7 @@ kbd {
 
 .boot-log {
   margin-top: 14px;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 10px;
   line-height: 1.9;
   letter-spacing: 0.06em;
@@ -969,7 +968,7 @@ kbd {
 }
 .boot-name {
   fill: #eafcff;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 20px;
   text-anchor: middle;
   dominant-baseline: middle;
@@ -987,7 +986,7 @@ kbd {
 .boot-tag {
   fill: var(--accent);
   opacity: 0.55;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 9px;
   letter-spacing: 0.14em;
   text-anchor: middle;
@@ -1183,7 +1182,7 @@ kbd {
 .decode-ghost {
   /* Monospace on purpose: the noise should read as a readout rather than as a
      word that has been mistyped. */
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 0.92em;
   color: var(--accent);
   opacity: 0.62;
@@ -1284,7 +1283,7 @@ kbd {
 .blade-tool {
   display: block;
   white-space: nowrap;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   font-size: 10px;
   letter-spacing: 0.3em;
   text-transform: uppercase;
@@ -2050,7 +2049,7 @@ kbd {
 
 .orb-label {
   margin-top: 14px;
-  font: 600 12px/1 'Chakra Petch', system-ui, sans-serif;
+  font: 600 12px/1 Rajdhani, 'Chakra Petch', system-ui, sans-serif;
   letter-spacing: 0.32em;
   text-transform: uppercase;
   color: color-mix(in srgb, var(--orb-a) 85%, white);
@@ -2087,7 +2086,7 @@ kbd {
   text-align: center;
 }
 .lock-mark {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
   letter-spacing: 0.4em;
   font-size: 12px;
   color: var(--interface);

@@ -3,10 +3,12 @@
 A real app instead of the Safari page:
 
 - **The whole MERV**, as your Core serves it (the same page, always the Core's version).
-- **Voice mode**: tap the round button. MERV listens, answers out loud and listens again, and keeps going with the screen locked. He stops listening after a few seconds of silence, or when you say "thanks" or "that's all".
+- **Voice mode**: tap the mic in the voice bar at the bottom (or the floating mic, on a Core that hasn't been updated yet). MERV listens, answers out loud and listens again, and keeps going with the screen locked. He stops listening after a few seconds of silence, or when you say "thanks" or "that's all".
 - **"Hey Siri, talk to MERV"**: opens the voice mode.
 - **"Hey Siri, ask MERV"**: asks without opening the app, even from the lock screen.
 - **Action Button**: Settings → Action Button → Shortcut → MERV → Talk to MERV.
+
+The app matches the Core's NEXUS look: the same dark glass, cyan core and Orbitron / Rajdhani / Share Tech Mono type (bundled under SIL Open Font License, see `MERV/Fonts`). Settings → **iPhone app** on the page opens the Core address and token; so does a long press on the floating mic.
 
 It talks to MERV Core over Tailscale, so keep Tailscale on, on the iPhone.
 

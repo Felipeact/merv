@@ -34,6 +34,8 @@ targets:
           UIColorName: ""
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIRequiresFullScreen: true
+        # The NEXUS look's typefaces (SIL Open Font License, in MERV/Fonts).
+        UIAppFonts: [Orbitron.ttf, Rajdhani-Medium.ttf, Rajdhani-SemiBold.ttf, ShareTechMono-Regular.ttf]
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIViewControllerBasedStatusBarAppearance: false
         # Keeps the conversation going with the screen locked.

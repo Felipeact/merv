@@ -80,6 +80,8 @@ export type Turn = {
   id: string
   role: 'user' | 'merv'
   text: string
+  /** When the turn began (ms), for the console's timestamps. */
+  at?: number
   /** Tool names invoked while producing this turn, for the HUD readout. */
   tools?: string[]
 }
@@ -411,7 +413,7 @@ export const useStore = create<State>((set) => ({
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
   setChecks: (checks, checksDone) => set({ checks, checksDone }),
-  pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
+  pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), { at: Date.now(), ...turn }] })),
   appendToLastTurn: (text) =>
     set((s) => {
       const turns = [...s.turns]

@@ -16,11 +16,14 @@ struct SettingsView: View {
             if firstRun {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Connect to MERV Core")
-                            .font(.title2.bold())
+                        Text("CONNECT TO MERV CORE")
+                            .font(NX.orbitron(17))
+                            .tracking(2)
+                            .foregroundStyle(NX.cyan)
+                            .shadow(color: NX.cyan.opacity(0.5), radius: 8)
                         Text("On the Core, run **merv-core info**. It shows the Phone app address and the Token. Keep Tailscale on, on this iPhone.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .font(NX.rajdhani(16))
+                            .foregroundStyle(NX.text.opacity(0.75))
                     }
                     .padding(.vertical, 6)
                 }
@@ -33,7 +36,7 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                 pasteButton { address = $0 }
             } header: {
-                Text("Core address")
+                sectionHeader("Core address")
             } footer: {
                 if !address.isEmpty && CoreSettings.normalize(address) == nil {
                     Text("That doesn't look like an address.").foregroundStyle(.orange)
@@ -46,15 +49,17 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                 pasteButton { token = $0 }
             } header: {
-                Text("Token")
+                sectionHeader("Token")
             } footer: {
                 Text("Lets the voice mode, Siri and the Action Button talk to MERV. Kept in this iPhone's Keychain.")
             }
 
-            Section("Voice") {
+            Section {
                 Picker("Language", selection: $language) {
                     ForEach(VoiceLanguage.allCases) { Text($0.label).tag($0) }
                 }
+            } header: {
+                sectionHeader("Voice")
             }
 
             Section {
@@ -63,12 +68,16 @@ struct SettingsView: View {
                     Text("“Hey Siri, ask MERV” asks without opening the app.")
                     Text("Action Button: Settings → Action Button → Shortcut → MERV → Talk to MERV.")
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(NX.rajdhani(15))
+                .foregroundStyle(NX.text.opacity(0.7))
             } header: {
-                Text("Hands-free")
+                sectionHeader("Hands-free")
             }
         }
+        .font(NX.rajdhani(17, semibold: true))
+        .scrollContentBackground(.hidden)
+        .background(NXBackground().ignoresSafeArea())
+        .tint(NX.cyan)
         .navigationTitle(firstRun ? "" : "Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -87,6 +96,13 @@ struct SettingsView: View {
             token = settings.token
             language = settings.language
         }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(NX.mono(11))
+            .tracking(1.5)
+            .foregroundStyle(NX.cyan.opacity(0.7))
     }
 
     private func pasteButton(_ set: @escaping (String) -> Void) -> some View {

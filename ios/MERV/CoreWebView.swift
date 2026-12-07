@@ -21,12 +21,14 @@ struct CoreWebView: UIViewRepresentable {
         config.websiteDataStore = .default()
         // So the page can tell it is inside the app.
         config.applicationNameForUserAgent = "MERV-iOS"
+        // The page asks the app for the voice mode, settings or a reload.
+        config.userContentController.add(WeakMessageHandler(context.coordinator), name: "merv")
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.isOpaque = false
-        web.backgroundColor = UIColor(red: 0.004, green: 0.024, blue: 0.047, alpha: 1)
+        web.backgroundColor = UIColor(red: 0.004, green: 0.031, blue: 0.071, alpha: 1)
         web.scrollView.backgroundColor = web.backgroundColor
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.bounces = false
@@ -44,7 +46,11 @@ struct CoreWebView: UIViewRepresentable {
         c.setVoice(voiceActive, on: web)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "merv")
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: CoreWebView
         var loadedURL: URL?
         var loadedToken = -1
@@ -73,6 +79,32 @@ struct CoreWebView: UIViewRepresentable {
         }
 
         private var coreHost: String? { loadedURL?.host?.lowercased() }
+
+        /// Messages from the Core's own page only: { action: "ready" | "voice" | "settings" | "reload" }.
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  message.frameInfo.securityOrigin.host.lowercased() == coreHost,
+                  let body = message.body as? [String: Any],
+                  let action = body["action"] as? String else { return }
+            let router = AppRouter.shared
+            switch action {
+            case "ready":
+                router.pageHasVoiceButton = (body["voiceButton"] as? Bool) == true
+            case "voice":
+                router.openVoice()
+            case "settings":
+                router.settingsOpen = true
+            case "reload":
+                message.webView?.reload()
+            default:
+                break
+            }
+        }
+
+        // A new page has to say again that it has its own mic button.
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            AppRouter.shared.pageHasVoiceButton = false
+        }
 
         // The Core's page may use the microphone and camera without asking
         // every time; anything else asks.
@@ -127,5 +159,15 @@ struct CoreWebView: UIViewRepresentable {
             if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
             parent.failure = "Can't reach MERV Core.\n\(e.localizedDescription)"
         }
+    }
+}
+
+/// WKUserContentController keeps its handlers alive; this keeps it from
+/// keeping the coordinator (and so the web view) alive too.
+private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
     }
 }
