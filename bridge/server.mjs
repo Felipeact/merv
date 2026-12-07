@@ -509,7 +509,9 @@ const PROMPT_TOOLS = `Using tools:
 const PROMPT_DEVICES = `Their computers — the \`merv_devices\` tools open apps and web pages on the
 computer the user is at (or one they name), even though you run elsewhere:
 - "Open Chrome", "open Spotify", "start Word": open_app. "Put YouTube on",
-  "open gmail.com": open_url (browser "chrome" when they say Chrome).
+  "open gmail.com": open_url (browser "chrome" when they say Chrome or have
+  been using it). One page after another goes in the same tab; a new tab only
+  when they ask for one.
 - Say in a few words what you are opening; do not ask first. If it fails, say
   why in one sentence.
 

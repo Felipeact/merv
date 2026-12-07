@@ -137,6 +137,85 @@ function windowsChrome() {
   return null
 }
 
+/**
+ * Send Chrome's open window to a page in the tab it is already showing.
+ *
+ * Starting chrome.exe with an address always opens a new tab, so "go to
+ * LinkedIn" after "open Chrome" piled up a tab per request. There is no
+ * command line for "this tab", so on Windows this does what a person would:
+ * bring Chrome to the front, Ctrl+L, type the address, Enter. It checks that
+ * Chrome really is the window in front before typing a single key, so the
+ * keys can never land in another app; if it is not, it reports so and the
+ * caller opens a new tab instead. The address reaches PowerShell in an
+ * environment variable, never inside the script.
+ */
+const WIN_SAME_TAB = `
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class MervWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+}
+'@
+$p = Get-Process chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $p) { exit 2 }
+$h = $p.MainWindowHandle
+if ([MervWin]::IsIconic($h)) { [void][MervWin]::ShowWindow($h, 9) }
+$sh = New-Object -ComObject WScript.Shell
+[void]$sh.AppActivate($p.Id)
+[void][MervWin]::SetForegroundWindow($h)
+Start-Sleep -Milliseconds 250
+$fg = [MervWin]::GetForegroundWindow()
+$fp = 0
+[void][MervWin]::GetWindowThreadProcessId($fg, [ref]$fp)
+if ((Get-Process -Id $fp).ProcessName -ne 'chrome') { exit 3 }
+$keys = [regex]::Replace($env:MERV_URL, '[+^%~(){}\[\]]', '{$0}')
+$sh.SendKeys('^l'); Start-Sleep -Milliseconds 120
+$sh.SendKeys($keys); Start-Sleep -Milliseconds 60
+$sh.SendKeys('{ENTER}')
+exit 0
+`
+
+/** Same tab in the Chrome that is open. Resolves true if it did it. */
+function chromeSameTab(href) {
+  return new Promise((resolve) => {
+    if (PLATFORM === 'win32') {
+      execFile(
+        'powershell.exe',
+        // Encoded, so the script's own quotes survive the command line intact.
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(WIN_SAME_TAB, 'utf16le').toString('base64')],
+        { windowsHide: true, timeout: 10_000, env: { ...process.env, MERV_URL: href } },
+        (err) => resolve(!err),
+      )
+    } else if (PLATFORM === 'darwin') {
+      // Chrome's own scripting: no keystrokes. The address is passed as an
+      // argument, not written into the script.
+      execFile(
+        'osascript',
+        [
+          '-e', 'on run argv',
+          '-e', 'if application "Google Chrome" is not running then error "not running"',
+          '-e', 'tell application "Google Chrome"',
+          '-e', 'if (count of windows) = 0 then error "no window"',
+          '-e', 'set URL of active tab of front window to item 1 of argv',
+          '-e', 'activate',
+          '-e', 'end tell',
+          '-e', 'end run',
+          href,
+        ],
+        { timeout: 10_000 },
+        (err) => resolve(!err),
+      )
+    } else {
+      resolve(false)
+    }
+  })
+}
+
 /** `start` for a bare registered name (chrome, notepad). The name is checked
  *  to be plain word characters before it gets here. */
 const winStart = (name) =>
@@ -172,7 +251,7 @@ function makeDevice(shell) {
     return { error: `No app called "${wanted}" is installed here.` }
   }
 
-  async function openUrl({ url, browser }) {
+  async function openUrl({ url, browser, tab }) {
     let u
     try {
       u = new URL(String(url ?? '').trim())
@@ -186,6 +265,9 @@ function makeDevice(shell) {
     if (!/^https?:$/.test(u.protocol)) return { error: 'Only http and https pages can be opened.' }
     const href = u.href
     if (String(browser ?? '').toLowerCase().includes('chrome')) {
+      // In the tab already showing, unless a new one was asked for. Falls
+      // through to a new tab when Chrome is not open or would not come forward.
+      if (tab !== 'new' && (await chromeSameTab(href))) return { text: `Went to ${u.host} in Chrome.` }
       if (PLATFORM === 'win32') {
         const exe = windowsChrome()
         if (!exe) return { error: 'Google Chrome is not installed on this computer.' }

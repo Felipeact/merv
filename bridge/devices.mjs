@@ -138,13 +138,21 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     tool(
       'open_url',
       'Open a web page on the user\'s computer, in its default browser, or in Google Chrome when they ask ' +
-        'for Chrome. For "open Chrome" with no page, use open_app.',
+        'for Chrome or Chrome is what they have been using. In Chrome it goes to the page in the tab already ' +
+        'showing ("go to LinkedIn" after "open Chrome"); pass tab "new" only when they ask for a new tab. ' +
+        'For "open Chrome" with no page, use open_app.',
       {
         url: z.string().describe('The address, e.g. https://youtube.com or youtube.com.'),
         browser: z.union([z.literal('default'), z.literal('chrome'), z.null()]).optional().catch(undefined),
+        tab: z
+          .union([z.literal('current'), z.literal('new'), z.null()])
+          .optional()
+          .catch(undefined)
+          .describe('Chrome only: "current" (the default) reuses the tab showing; "new" opens another.'),
         computer,
       },
-      async (args) => on(args.computer, 'open_url', { url: String(args.url ?? ''), browser: args.browser ?? 'default' }),
+      async (args) =>
+        on(args.computer, 'open_url', { url: String(args.url ?? ''), browser: args.browser ?? 'default', tab: args.tab ?? 'current' }),
     ),
     tool(
       'list_apps',
