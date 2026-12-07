@@ -1,59 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Activity, AlertTriangle, Bell, BookOpen, Bot, Brain, CalendarDays, Camera, CheckCircle, ChevronRight, Cpu,
-  Eye, Hand, Info, KeyRound, ListChecks, Lock, MessagesSquare, Mic, Network, Orbit, Scan,
-  Settings as Gear, Shield, Wrench, Workflow, X, XCircle, Zap, type LucideIcon,
+  Activity, AlertTriangle, Brain, Camera, CheckCircle, ChevronRight, Cpu,
+  Eye, Hand, Info, KeyRound, Lock, Mic, Network, Scan,
+  Settings as Gear, Shield, User, X, XCircle, Zap, type LucideIcon,
 } from 'lucide-react'
-import { create } from 'zustand'
-import { useStore, type View } from '../../store'
+import { useStore } from '../../store'
 import { nextVoice, toggleHands } from '../../lib/actions'
 import { refreshDash } from '../../lib/dash'
 import { inIosApp, postToApp } from '../../lib/iosApp'
 import { diag } from '../../lib/hands'
+import { AiSection, KeysSection, ProfileSection } from './os/SettingsParts'
 import { C, mono, orb, raj, rgb } from './theme'
 import { notify, useToasts, type Toast } from './data'
 
-/* ------------------------------------------------------------ which overlay */
-
-export type Overlay = 'apps' | 'settings' | 'scan' | 'gesture' | null
-export const useOverlay = create<{ open: Overlay; set: (o: Overlay) => void }>((set) => ({
-  open: null,
-  set: (open) => set({ open }),
-}))
-export const openOverlay = (o: Overlay) => useOverlay.getState().set(o)
-
-/* --------------------------------------------------------------- the pages */
-
-export type App = { id: string; name: string; icon: LucideIcon; color: string; cat: 'AI' | 'Planning' | 'System'; view?: View; overlay?: Overlay }
-
-export const APPS: App[] = [
-  { id: 'core', name: 'Focus Core', icon: Orbit, color: C.purple, cat: 'AI', view: 'core' },
-  { id: 'agents', name: 'Agents', icon: Bot, color: '#a855f7', cat: 'AI', view: 'agents' },
-  { id: 'memory', name: 'Memory', icon: Brain, color: '#f97316', cat: 'AI', view: 'memory' },
-  { id: 'knowledge', name: 'Knowledge', icon: BookOpen, color: C.amber, cat: 'AI', view: 'knowledge' },
-  { id: 'conversations', name: 'Conversations', icon: MessagesSquare, color: C.sky, cat: 'AI', view: 'conversations' },
-  { id: 'workflows', name: 'Workflows', icon: Workflow, color: C.green, cat: 'AI', view: 'workflows' },
-  { id: 'tasks', name: 'Tasks', icon: ListChecks, color: C.cyan, cat: 'Planning', view: 'tasks' },
-  { id: 'calendar', name: 'Calendar', icon: CalendarDays, color: C.pink, cat: 'Planning', view: 'calendar' },
-  { id: 'intel', name: 'Intel Feed', icon: Bell, color: '#eab308', cat: 'Planning', view: 'intel' },
-  { id: 'network', name: 'Network & Devices', icon: Network, color: '#8b5cf6', cat: 'System', view: 'network' },
-  { id: 'tools', name: 'Tools & Skills', icon: Wrench, color: '#06b6d4', cat: 'System', view: 'tools' },
-  { id: 'scan', name: 'System Check', icon: Scan, color: C.cyan, cat: 'System', overlay: 'scan' },
-  { id: 'gesture', name: 'Hand Control', icon: Hand, color: C.green, cat: 'System', overlay: 'gesture' },
-  { id: 'settings', name: 'Settings', icon: Gear, color: C.slate, cat: 'System', overlay: 'settings' },
-]
-
-export function launch(app: App) {
-  if (app.overlay) return openOverlay(app.overlay)
-  openOverlay(null)
-  if (app.view) useStore.getState().setView(app.view)
-}
+import { openOverlay, useOverlay, type Overlay } from './overlay'
+export { openOverlay, useOverlay, type Overlay }
 
 /* ------------------------------------------------------------ shared pieces */
 
 /** Escape closes the top overlay rather than standing MERV down. */
-function useEscape(on: boolean, close: () => void) {
+export function useEscape(on: boolean, close: () => void) {
   useEffect(() => {
     if (!on) return
     const k = (e: KeyboardEvent) => {
@@ -75,7 +42,7 @@ export function CloseBtn({ onClick }: { onClick: () => void }) {
   )
 }
 
-function Sheet({ open, onClose, z, children, wide }: { open: boolean; onClose: () => void; z: number; children: ReactNode; wide?: boolean }) {
+export function Sheet({ open, onClose, z, children, wide }: { open: boolean; onClose: () => void; z: number; children: ReactNode; wide?: boolean }) {
   useEscape(open, onClose)
   return (
     <AnimatePresence>
@@ -103,7 +70,7 @@ function Sheet({ open, onClose, z, children, wide }: { open: boolean; onClose: (
   )
 }
 
-function SheetHead({ icon, title, sub, onClose, spin }: { icon: ReactNode; title: string; sub: string; onClose: () => void; spin?: boolean }) {
+export function SheetHead({ icon, title, sub, onClose, spin }: { icon: ReactNode; title: string; sub: string; onClose: () => void; spin?: boolean }) {
   return (
     <div className="nx-sheet-head">
       <div className="nx-row" style={{ gap: 12 }}>
@@ -120,7 +87,7 @@ function SheetHead({ icon, title, sub, onClose, spin }: { icon: ReactNode; title
   )
 }
 
-function Toggle({ label, value, onChange, color = C.cyan, note }: { label: string; value: boolean; onChange: (v: boolean) => void; color?: string; note?: string }) {
+export function Toggle({ label, value, onChange, color = C.cyan, note }: { label: string; value: boolean; onChange: (v: boolean) => void; color?: string; note?: string }) {
   return (
     <div className="nx-toggle-row">
       <span>
@@ -145,100 +112,15 @@ function Toggle({ label, value, onChange, color = C.cyan, note }: { label: strin
   )
 }
 
-/* -------------------------------------------------------------- app launcher */
-
-const CATS = ['All', 'AI', 'Planning', 'System'] as const
-
-export function AppGrid() {
-  const open = useOverlay((s) => s.open === 'apps')
-  const close = () => openOverlay(null)
-  const [cat, setCat] = useState<(typeof CATS)[number]>('All')
-  useEscape(open, close)
-  const list = APPS.filter((a) => cat === 'All' || a.cat === cat)
-  return (
-    <AnimatePresence>
-      {open && (
-        <motion.div className="nx-overlay nx-apps" style={{ zIndex: 150 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
-          <div className="nx-apps-head">
-            <div>
-              <h2 style={{ ...orb }}>APP LAUNCHER</h2>
-              <p style={{ ...mono }}>{APPS.length} MERV MODULES</p>
-            </div>
-            <CloseBtn onClick={close} />
-          </div>
-          <div className="nx-apps-cats">
-            {CATS.map((c) => (
-              <motion.button key={c} whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }} onClick={() => setCat(c)} className={`nx-cat ${cat === c ? 'on' : ''}`}>
-                {c.toUpperCase()}
-              </motion.button>
-            ))}
-          </div>
-          <div className="nx-apps-grid">
-            <AnimatePresence mode="popLayout">
-              {list.map((a, i) => (
-                <motion.button
-                  key={a.id}
-                  layout
-                  initial={{ opacity: 0, scale: 0.8 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.8 }}
-                  transition={{ duration: 0.2, delay: i * 0.03 }}
-                  whileHover={{ scale: 1.08, y: -4 }}
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => launch(a)}
-                  className="nx-app"
-                  style={{ ['--ac' as string]: a.color, ['--ac-rgb' as string]: rgb(a.color) }}
-                >
-                  <span className="nx-app-icon">
-                    <a.icon size={28} style={{ color: a.color }} />
-                  </span>
-                  <span style={{ ...raj }}>{a.name}</span>
-                </motion.button>
-              ))}
-            </AnimatePresence>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-}
-
-/* ------------------------------------------------------------- page window */
-
-/** One of MERV's full pages (tasks, network…), in a glass window over the
- *  command centre, with the voice bar still usable underneath. */
-export function PageWindow({ children }: { children: ReactNode }) {
-  const view = useStore((s) => s.view)
-  const setView = useStore((s) => s.setView)
-  const open = view !== 'command' && view !== 'core'
-  const close = () => setView('command')
-  useEscape(open && !useOverlay.getState().open, close)
-  return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="page"
-          className="nx-window"
-          initial={{ opacity: 0, y: 20, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 20, scale: 0.98 }}
-          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        >
-          <CloseBtn onClick={close} />
-          <div className="nx-window-body nx-page">{children}</div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-}
-
 /* ---------------------------------------------------------------- settings */
 
-type Section = 'voice' | 'ai' | 'access' | 'security'
+type Section = 'profile' | 'voice' | 'ai' | 'keys' | 'access' | 'security'
 const SECTIONS: { id: Section; label: string; icon: LucideIcon; color: string }[] = [
+  { id: 'profile', label: 'PROFILE', icon: User, color: C.sky },
   { id: 'voice', label: 'VOICE & INPUT', icon: Mic, color: C.cyan },
   { id: 'ai', label: 'AI MODEL', icon: Brain, color: C.purple },
-  { id: 'access', label: 'ACCESS', icon: KeyRound, color: C.amber },
+  { id: 'keys', label: 'API KEYS', icon: KeyRound, color: '#6366f1' },
+  { id: 'access', label: 'ACCESS', icon: Eye, color: C.amber },
   { id: 'security', label: 'SECURITY', icon: Shield, color: C.green },
 ]
 
@@ -268,7 +150,7 @@ const KEYS: [string, string][] = [
 export function SettingsPanel() {
   const open = useOverlay((s) => s.open === 'settings')
   const close = () => openOverlay(null)
-  const [section, setSection] = useState<Section>('voice')
+  const [section, setSection] = useState<Section>('profile')
   const voice = useStore((s) => s.voice)
   const gestures = useStore((s) => s.gestures)
   const d = useStore((s) => s.dash)
@@ -327,21 +209,9 @@ export function SettingsPanel() {
                   </div>
                 </>
               )}
-              {section === 'ai' && (
-                <>
-                  <Kv color={C.purple} rows={[['Model', cfg?.model ?? '—'], ['Effort', cfg?.effort ?? '—'], ['AI core', d?.activity.brain ?? '—']]} />
-                  <div className="nx-label">PROVIDERS</div>
-                  <div className="nx-card">
-                    {(d?.providers ?? []).map((p) => (
-                      <div key={p.id} className="nx-kv">
-                        <span>{p.name}</span>
-                        <b style={{ color: p.ok ? C.green : 'rgba(255,255,255,0.35)' }}>{p.status}</b>
-                      </div>
-                    ))}
-                    {!d && <div className="nx-empty">Waiting for the bridge…</div>}
-                  </div>
-                </>
-              )}
+              {section === 'profile' && <ProfileSection />}
+              {section === 'ai' && <AiSection />}
+              {section === 'keys' && <KeysSection onOpen={close} />}
               {section === 'access' && (
                 <>
                   <Kv

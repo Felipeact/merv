@@ -16,6 +16,7 @@ import { fetchText, openRemote, vetTarget } from './net.mjs'
  *   /os/vault     API keys, sealed with AES-256-GCM under MERV's secret key.
  *                 Write-only: a saved key is never sent back, only whether
  *                 there is one. Loaded into the bridge's environment at start.
+ *   /os/ai        the model and effort chosen in Settings.
  *   /os/profile   the user's name and what they call the assistant.
  *   /os/weather   Open-Meteo, or OpenWeather when there is a key.
  *   /os/search    web results: Google Programmable Search with a key and an
@@ -214,7 +215,7 @@ async function within(roots, rootIndex, rel) {
 
 /* -------------------------------------------------------------------- the API */
 
-export function makeOs({ home, roots, devices, vault, ask = null, originOk = () => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, originOk = () => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -564,6 +565,17 @@ export function makeOs({ home, roots, devices, vault, ask = null, originOk = () 
       }
 
       /* ---------- profile */
+      /* ---------- which model MERV thinks with */
+      if (p === '/os/ai' && ai) {
+        if (req.method === 'GET') return json(200, ai.get())
+        const b = await body(req)
+        try {
+          return json(200, ai.set({ model: b.model, effort: b.effort }))
+        } catch (err) {
+          return json(400, { error: err.message })
+        }
+      }
+
       if (p === '/os/profile') {
         if (req.method === 'GET') return json(200, profile())
         const b = await body(req)
@@ -642,11 +654,19 @@ export function makeOs({ home, roots, devices, vault, ask = null, originOk = () 
       /* ---------- MERV, in text */
       if (p === '/os/ask' && req.method === 'POST') {
         if (!ask) return json(503, { error: 'Not available.' })
-        const b = await body(req, 48 * 1024)
+        const b = await body(req, 6 * 1024 * 1024)
         const question = String(b.q ?? '').trim()
         if (!question) return json(400, { error: 'Ask what?' })
-        const mode = ['code', 'mail', 'comms', 'analyze', 'page', 'general'].includes(b.mode) ? b.mode : 'general'
-        return json(200, { text: await ask(question.slice(0, 40_000), { mode }) })
+        const mode = ['code', 'mail', 'comms', 'analyze', 'page', 'vision', 'general'].includes(b.mode) ? b.mode : 'general'
+        // A camera frame, from AI Vision: one JPEG or PNG, as base64.
+        let image = null
+        if (b.image && typeof b.image.data === 'string') {
+          if (!/^image\/(jpeg|png|webp)$/.test(b.image.mimeType) || b.image.data.length > 5 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(b.image.data)) {
+            return json(400, { error: 'That picture could not be read.' })
+          }
+          image = { data: b.image.data, mimeType: b.image.mimeType }
+        }
+        return json(200, { text: await ask(question.slice(0, 40_000), { mode, image }) })
       }
       return json(404, { error: 'not found' })
     } catch (err) {

@@ -485,6 +485,41 @@ export function uiServer(emit) {
         },
       ),
 
+      tool(
+        'ui_scan',
+        `The scanning hologram: a glass panel with a beam sweeping down it, a grid, data particles and a percentage, that then shows what you found.
+
+Use it when the user says "scan", "scan and show information", "analyse this", "run a scan on…", or asks for information they want shown rather than only heard.
+
+Two calls: action "start" with a title, the moment you begin (the scan animates while you work); then action "show" with the same title and what you found: a short markdown summary, key facts as label/value pairs, and links. "close" takes it down. Speak a one-line summary too; the panel carries the detail.`,
+        {
+          action: z.enum(['start', 'show', 'close']),
+          title: z.string().max(80).optional(),
+          markdown: z.string().max(6000).optional().describe('The findings, in markdown (headings, lists, bold).'),
+          facts: z.array(z.object({ label: z.string().max(40), value: z.string().max(120) })).max(12).optional(),
+          links: z.array(z.object({ title: z.string().max(120), url: z.string().url() })).max(8).optional(),
+        },
+        async (args) => {
+          const links = (args.links ?? []).filter((l) => /^https?:\/\//i.test(l.url))
+          emit('scan', { action: args.action, title: args.title ?? '', markdown: args.markdown ?? '', facts: args.facts ?? [], links })
+          return ok(args.action === 'start' ? 'Scanning on screen.' : args.action === 'show' ? 'Results on screen.' : 'Closed.')
+        },
+      ),
+
+      tool(
+        'ui_open_app',
+        `Open one of MERV's apps in a window on the user's screen: terminal, web (MervWeb: arg is a web address or search words), vision (camera — only when the user asks), files, spotify, video (arg: what to search), map (arg: a place), mail, comms, code, analyzer, monitor, security, storage, vault, chronos (arg: e.g. "timer 10m"), weather (arg: a city), power, sync, favorites, memory, tasks, calendar, network, settings, or close (arg: the app to close).
+"Open the terminal", "show me the map of Lisbon", "search the web for…", "open my files", "set a 5 minute timer".`,
+        {
+          app: z.enum(['terminal', 'web', 'vision', 'files', 'spotify', 'video', 'map', 'mail', 'comms', 'code', 'analyzer', 'monitor', 'security', 'storage', 'vault', 'chronos', 'weather', 'power', 'sync', 'favorites', 'memory', 'tasks', 'calendar', 'network', 'settings', 'apps', 'close']),
+          arg: z.string().max(500).optional(),
+        },
+        async (args) => {
+          emit('app', { app: args.app, arg: args.arg ?? '' })
+          return ok(args.app === 'close' ? `Closed ${args.arg || 'the window'}.` : `Opened ${args.app}.`)
+        },
+      ),
+
       tool('ui_reset', RESET_DESCRIPTION, {}, async () => {
         emit('reset', {})
         return ok('Interface restored.')

@@ -66,6 +66,34 @@ dashboard updates as MERV does it. **Executive Briefing** asks MERV to read the
 whole board back to you. The search box sends typed questions. Press **F** (or
 **AI Core** / **Focus Mode**) for the full-screen core.
 
+### Apps
+
+The dock and the launcher (the grid button, or swipe up from the dock on a
+phone) open MERV's apps in windows you can drag, resize, minimise and
+maximise; on a phone each one fills the screen. Drag dock icons to reorder
+them, and pin or unpin apps from the launcher. You can also ask: "open the
+terminal", "show me Lisbon on the map", "set a ten minute timer", "scan this
+and show me what you find".
+
+| App | What it does | What it needs |
+|---|---|---|
+| **Terminal** | A shell on an enrolled computer, over MERV Core's SSH. Audited (who and when, never what is typed) | A computer enrolled with `--ssh`, and `merv-core actions on` |
+| **AI Vision** | Object and face detection on this device; ask MERV about the frame | Your press on TURN ON CAMERA. Nothing is sent until you ask |
+| **MervWeb** | A browser whose pages come through the bridge, scripts removed or sandboxed; search, reader mode, ask about the page | Nothing. Google Programmable Search with a key and engine id, DuckDuckGo otherwise |
+| **Files / Storage** | Browse, preview, edit, upload and download in MERV's workspace and `MERV_FILE_ROOTS`; disk use | Nothing |
+| **Vault** | API keys (Gemini, OpenAI, OpenWeather, Google search, git sync URL…), encrypted with AES-256-GCM on the bridge. Write-only: never shown again | Nothing |
+| **Security / Monitor** | Lock, encryption, sessions, the audit log; live CPU, memory, disk, network | Nothing |
+| **Memory / Cloud Sync** | Timeline, search and tags; backup of tasks, schedule, memory and workflows to a git repository you own | A git URL in the Vault for sync |
+| **Spotify / Power AI** | Play, pause, skip, volume, open a search in Spotify; lock, sleep, restart or shut down | The MERV desktop app on that computer with *Let MERV open and close apps here* on |
+| **HoloVid / NexMap / Weather** | YouTube search and the no-cookie player; OpenStreetMap maps (tiles cached by the bridge); forecasts | Nothing. An OpenWeather key is used if you add one |
+| **Mail / Comms** | Inbox, reading, drafting; messages and mentions. Nothing is sent unless you press SEND and confirm | An email or messaging connector on MERV |
+| **Code AI / Analyzer** | A coding chat; analysis of text, a page or MERV itself, shown in the scan hologram | Nothing |
+| **ChronOS / Favorites** | World clocks, timers, stopwatch, alarms (they ring with the app closed); the dock and saved pages | Nothing |
+
+**Settings** has your profile (name, what you call the assistant, home city —
+MERV uses them), the AI model and thinking effort with a speed meter, and the
+state of your API keys.
+
 ---
 
 ## Requirements

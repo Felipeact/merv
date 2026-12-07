@@ -122,6 +122,14 @@ const activity = {
   lastTool: null,
   brain: 'starting', // starting | ready | error
   model: '',
+  // How long the last answers took, start to finish, for Settings' speed meter.
+  answerMs: [],
+}
+
+export const noteAnswer = (ms) => {
+  if (!Number.isFinite(ms) || ms <= 0) return
+  activity.answerMs = [...activity.answerMs, Math.round(ms)].slice(-20)
+  bump()
 }
 
 export const noteSession = (delta) => {

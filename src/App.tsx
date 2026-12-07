@@ -527,6 +527,11 @@ export default function App() {
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break
+        // MERV's apps (src/ui/nexus/os): the scanning hologram, and opening a window.
+        case 'scan':
+        case 'app':
+          window.dispatchEvent(new CustomEvent(`merv:${op}`, { detail: args }))
+          break
         case 'shortcut': {
           const problem = runShortcut(String(a.name ?? ''), String(a.input ?? ''))
           if (problem) s.setError(problem)

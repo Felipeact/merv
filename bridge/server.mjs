@@ -39,9 +39,9 @@ import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { makeTerminals } from './terminal.mjs'
-import { dashServer, handleDash, importStores, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
+import { dashServer, handleDash, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
@@ -226,7 +226,7 @@ const DISABLED = new Set(
  * The orchestrator model. Override with MERV_MODEL to trade quality for pace
  * — claude-sonnet-5 is noticeably snappier on camera if Opus feels slow.
  */
-const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
+let MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
 
 /**
  * How hard the model thinks before answering.
@@ -243,7 +243,40 @@ const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
  * matters more than pace; drop back to 'low' when filming and every second of
  * dead air shows.
  */
-const EFFORT = process.env.MERV_EFFORT ?? 'medium'
+let EFFORT = process.env.MERV_EFFORT ?? 'medium'
+
+/**
+ * A model and effort chosen in Settings, kept in MERV_HOME/ai.json, win over
+ * the environment's. Only the family aliases are offered: the SDK resolves
+ * each to that family's current model, so nothing here goes stale.
+ */
+const AI_MODELS = ['opus', 'sonnet', 'haiku']
+const AI_EFFORTS = ['low', 'medium', 'high', 'xhigh']
+const AI_FILE = join(MERV_HOME, 'ai.json')
+const AI_DEFAULT = { model: MODEL, effort: EFFORT }
+try {
+  const a = JSON.parse(readFileSync(AI_FILE, 'utf8'))
+  if (AI_MODELS.includes(a.model)) MODEL = a.model
+  if (AI_EFFORTS.includes(a.effort)) EFFORT = a.effort
+} catch {
+  /* nothing chosen yet */
+}
+const aiChoice = {
+  get: () => ({ model: MODEL, effort: EFFORT, models: AI_MODELS, efforts: AI_EFFORTS, defaults: AI_DEFAULT }),
+  set({ model, effort }) {
+    if (model !== undefined && model !== null && !AI_MODELS.includes(model)) throw new Error('Unknown model.')
+    if (effort !== undefined && effort !== null && !AI_EFFORTS.includes(effort)) throw new Error('Unknown effort.')
+    // null puts a setting back to what the environment says.
+    if (model !== undefined) MODEL = model ?? AI_DEFAULT.model
+    if (effort !== undefined) EFFORT = effort ?? AI_DEFAULT.effort
+    const saved = {}
+    if (MODEL !== AI_DEFAULT.model) saved.model = MODEL
+    if (EFFORT !== AI_DEFAULT.effort) saved.effort = EFFORT
+    writeFileSync(AI_FILE, JSON.stringify(saved, null, 2), { mode: 0o600 })
+    console.log(`[merv] model ${MODEL} · effort ${EFFORT} (from Settings; new conversations)`)
+    return aiChoice.get()
+  },
+}
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
@@ -590,6 +623,19 @@ const PROMPT_INTERFACE = `The interface itself:
   subject moves on.
 - Put it back. A colour that outlives the moment that earned it is a fault.
 - Never mention that you have done any of it. They are looking at the screen.
+- The screen is also a desktop of apps in windows. \`ui_open_app\` opens one,
+  with what it should show: MervWeb on a page or a search, NexMap on a place,
+  HoloVid on a search, Spotify on a song, ChronOS with "timer 10m" or
+  "alarm 07:30", Weather for a city, Code AI or Analyzer with a question,
+  Terminal, Files, Monitor, Vault and the rest. "apps" opens the launcher,
+  "close" closes the top window (or the one named). Open one when the user asks
+  for it, or when the thing they want is better seen there than said.
+- "Scan this", "analyse that and show me", "what's in this": \`ui_scan\` with
+  action start the moment you begin (the hologram sweeps while you work), then
+  show with a title, short markdown, up to a dozen facts and a few links. Close
+  it when the subject moves on.
+- Music: the \`music\` tool plays, pauses, skips and sets the volume on the
+  computer the user is at, and opens a Spotify search or link there.
 
 `
 const PROMPT_BROWSER = `Their browser — ALWAYS the \`chrome_*\` tools, first, for anything to do with a
@@ -699,9 +745,29 @@ computer the user is at (or one they name), even though you run elsewhere:
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
 const chromeHere = () => !DISABLED.has('browser') && !(process.env.MERV_CORE === '1' && process.env.MERV_CHROME !== '1')
 
+/** Who MERV is talking to, from Settings > Profile, if they filled it in. */
+function promptProfile() {
+  try {
+    const p = JSON.parse(readFileSync(join(MERV_HOME, 'profile.json'), 'utf8'))
+    const clean = (v, n) => String(v ?? '').replace(/[^\p{L}\p{N} .,'-]/gu, '').trim().slice(0, n)
+    const name = clean(p.fullName, 80) || clean(p.username, 40)
+    const you = clean(p.assistantName, 30)
+    const city = clean(p.city, 80)
+    const lines = [
+      name && `The user's name is ${name}.`,
+      you && you.toUpperCase() !== 'MERV' && `They call you ${you}; answer to it.`,
+      city && `They live in or near ${city}: use it for weather and anything local unless they say otherwise.`,
+    ].filter(Boolean)
+    return lines.length ? `${lines.join(' ')}\n\n` : ''
+  } catch {
+    return ''
+  }
+}
+
 const SYSTEM_PROMPT = () => [
   PROMPT_CORE,
   `Right now it is ${new Date().toString()}.\n\n`,
+  promptProfile(),
   PROMPT_DASH,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
@@ -1628,6 +1694,7 @@ let handleOs = null
 function osHandler() {
   handleOs ??= makeOs({
     home: MERV_HOME,
+    ai: aiChoice,
     roots: [WORKSPACE, ...(process.env.MERV_FILE_ROOTS ?? '').split(',').map((s) => s.trim()).filter(Boolean)],
     devices: DEVICES,
     vault: VAULT,
@@ -1644,6 +1711,7 @@ const TEXT_MODES = {
   mail: `You are answering in the Mail app, using the user's email connector. When asked to list messages, end with one fenced \`\`\`json block: an array of {"from","subject","snippet","date","id","unread"}. Never send an email without the user saying so in this request; drafting is fine.`,
   comms: `You are answering in the Comms app, using the user's messaging connectors (Slack and the like) and their phone. When asked to list conversations or messages, end with one fenced \`\`\`json block: an array of {"from","channel","text","date"}. Never send a message without the user saying so in this request.`,
   analyze: `You are answering in the Analyzer app. Analyse what you are given (text, data, a web address, a question about MERV's systems) and answer with a short summary first, then findings as a list, then recommendations. Use markdown.`,
+  vision: `You are answering in the AI Vision app. The picture is one frame from the user's camera, which they turned on themselves and sent with this question. Describe what is actually visible; say so when something can't be made out.`,
   page: `You are answering in MervWeb, MERV's browser, about the page the user has open. Its address and text follow. Answer about it directly, in markdown.`,
 }
 
@@ -1652,11 +1720,14 @@ const TEXT_MODES = {
  * /os/ask): the same agent, tools and policy as the voice, with no screen to
  * draw on and no voice to keep short.
  */
-async function answerText(question, { mode = 'general' } = {}) {
+async function answerText(question, { mode = 'general', image = null } = {}) {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 150_000)
   async function* once() {
-    yield { type: 'user', message: { role: 'user', content: question }, parent_tool_use_id: null }
+    const content = image
+      ? [{ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data } }, { type: 'text', text: question }]
+      : question
+    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
   }
   try {
     const session = query({
@@ -1670,6 +1741,7 @@ async function answerText(question, { mode = 'general' } = {}) {
         systemPrompt: [
           PROMPT_CORE,
           `Right now it is ${new Date().toString()}.\n\n`,
+          promptProfile(),
           PROMPT_DASH,
           PROMPT_TOOLS,
           'RIGHT NOW: TEXT ON A SCREEN. This answer is read, not spoken: markdown, lists and code blocks are welcome; length should fit the question.\n\n',
@@ -2253,6 +2325,7 @@ wss.on('connection', (socket, req) => {
               noteBrain('error')
               sendTurn({ type: 'error', message: SIGN_IN_HELP })
             } else if (msg.subtype === 'success') {
+              noteAnswer(msg.duration_ms)
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',

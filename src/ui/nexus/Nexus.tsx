@@ -1,22 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, Reorder, motion } from 'framer-motion'
 import {
   Activity, Bell, Brain, ChevronUp, Cpu, FileText, Hand, LayoutGrid, ListPlus, MemoryStick, Mic, MicOff,
   Orbit, Scan, Search, Settings, Terminal, Type, Volume2, Wifi,
 } from 'lucide-react'
 import '../dash/dashboard.css'
 import './nexus.css'
-import { useStore, type View } from '../../store'
+import './os/os.css'
+import { useStore } from '../../store'
 import { say } from '../../lib/actions'
 import { inIosApp, postToApp } from '../../lib/iosApp'
 import { briefing } from '../dash/CommandCenter'
-import { NetworkView } from '../dash/NetworkView'
-import { AgentsView, CalendarView, ConversationsView, IntelView, KnowledgeView, MemoryView, NewTaskModal, TasksView, ToolsView, WorkflowsView } from '../dash/Views'
+import { NewTaskModal } from '../dash/Views'
 import { phaseWords, useNow } from '../dash/common'
 import { Background } from './Background'
 import { AICore, onCoreTap } from './AICore'
 import { CommandConsole, MemoryPanel, SearchPanel, SystemMonitor } from './Panels'
-import { APPS, AppGrid, GesturePanel, Notifications, PageWindow, ScanPanel, SettingsPanel, launch, openOverlay, useOverlay } from './Overlays'
+import { GesturePanel, Notifications, ScanPanel, SettingsPanel, openOverlay } from './Overlays'
+import { Desktop } from './os/Desktop'
+import { Launcher } from './os/Launcher'
+import { ScanHologram } from './os/ScanHologram'
+import { appById, launch, useFavs } from './os/registry'
+import { useWM } from './os/wm'
 import { C, coreLook, glass, mono, orb, raj } from './theme'
 import { usePhone } from './data'
 
@@ -331,56 +336,74 @@ function VoiceBar() {
 
 /* --------------------------------------------------------------- app dock */
 
-const DOCK = ['agents', 'tasks', 'calendar', 'network', 'knowledge', 'workflows', 'intel', 'settings']
-
+/**
+ * The apps you pinned, in the order you dragged them into. Swipe up on it (or
+ * the grid button) for every app.
+ */
 function AppDock() {
-  const view = useStore((s) => s.view)
-  const overlay = useOverlay((s) => s.open)
-  const [hover_, setHover] = useState<number | null>(null)
-  // No magnifying on touch: a tap fires mouseenter and the icon would stay big.
-  const hover = usePhone() ? null : hover_
-  const apps = DOCK.map((id) => APPS.find((a) => a.id === id)!).filter(Boolean)
+  const ids = useFavs((s) => s.dock)
+  const setDock = useFavs((s) => s.setDock)
+  const wins = useWM((s) => s.wins)
+  const phone = usePhone()
+  const [hover, setHover] = useState<string | null>(null)
+  const swipe = useRef<{ y: number; t: number } | null>(null)
   return (
-    <nav className="nx-dock">
+    <nav
+      className="nx-dock"
+      onPointerDown={(e) => (swipe.current = { y: e.clientY, t: Date.now() })}
+      onPointerUp={(e) => {
+        const s = swipe.current
+        swipe.current = null
+        if (s && s.y - e.clientY > 40 && Date.now() - s.t < 600) openOverlay('apps')
+      }}
+    >
       <div className="nx-dock-side nx-hide-phone">
         <span style={{ ...orb, color: 'rgba(0,245,255,0.5)', fontSize: 9, letterSpacing: '0.2em' }}>MERV</span>
-        <span style={{ ...mono, color: 'rgba(255,255,255,0.25)', fontSize: 8 }}>APP DOCK</span>
+        <span style={{ ...mono, color: 'rgba(255,255,255,0.25)', fontSize: 8 }}>DRAG TO ARRANGE</span>
       </div>
-      <div className="nx-dock-tray" onMouseLeave={() => setHover(null)}>
-        {apps.map((a, i) => {
-          const on = a.view ? view === a.view : overlay === a.overlay
-          const dist = hover === null ? 99 : Math.abs(hover - i)
-          const scale = dist === 0 ? 1.4 : dist === 1 ? 1.2 : dist === 2 ? 1.08 : 1
+      <Reorder.Group as="div" axis="x" values={ids} onReorder={setDock} className="nx-dock-tray">
+        {ids.map((id, i) => {
+          const a = appById(id)
+          if (!a) return null
+          const open = wins.some((w) => w.id === id)
           return (
-            <motion.button
-              key={a.id}
-              className={`nx-dock-app ${i >= 4 ? 'extra' : ''}`}
-              onMouseEnter={() => setHover(i)}
-              onClick={() => launch(a)}
-              animate={{ scale, y: scale > 1 ? -(scale - 1) * 18 : 0 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-              aria-label={a.name}
+            <Reorder.Item
+              as="div"
+              key={id}
+              value={id}
+              className={`nx-dock-app ${i >= 5 ? 'extra' : ''}`}
+              onMouseEnter={() => !phone && setHover(id)}
+              onMouseLeave={() => setHover(null)}
+              whileDrag={{ scale: 1.25, zIndex: 5 }}
               style={{ ['--ac' as string]: a.color }}
             >
-              <span className="nx-dock-icon">
-                <a.icon size={20} style={{ color: a.color }} />
-              </span>
+              <motion.button
+                className="nx-dock-btn"
+                onClick={() => launch(a)}
+                animate={{ scale: hover === id ? 1.3 : 1, y: hover === id ? -8 : 0 }}
+                transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+                aria-label={a.name}
+              >
+                <span className="nx-dock-icon">
+                  <a.icon size={20} style={{ color: a.color }} />
+                </span>
+              </motion.button>
               <small className="nx-only-phone" style={{ ...mono }}>{a.name.split(' ')[0]}</small>
-              {on && <i className="nx-dock-dot" />}
-              {hover === i && <span className="nx-dock-tip" style={{ ...mono }}>{a.name}</span>}
-            </motion.button>
+              {open && <i className="nx-dock-dot" />}
+              {hover === id && <span className="nx-dock-tip" style={{ ...mono }}>{a.name}</span>}
+            </Reorder.Item>
           )
         })}
-        <i className="nx-dock-div nx-hide-phone" />
-        <motion.button className="nx-dock-app" onClick={() => openOverlay('apps')} whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.92 }} aria-label="All apps" style={{ ['--ac' as string]: C.cyan }}>
-          <span className="nx-dock-icon all">
-            <LayoutGrid size={20} style={{ color: C.cyan }} />
-          </span>
-          <small className="nx-only-phone" style={{ ...mono }}>All</small>
-        </motion.button>
-      </div>
+      </Reorder.Group>
+      <i className="nx-dock-div nx-hide-phone" />
+      <motion.button className="nx-dock-app" onClick={() => openOverlay('apps')} whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.92 }} aria-label="All apps" style={{ ['--ac' as string]: C.cyan }}>
+        <span className="nx-dock-icon all">
+          <LayoutGrid size={20} style={{ color: C.cyan }} />
+        </span>
+        <small className="nx-only-phone" style={{ ...mono }}>All</small>
+      </motion.button>
       <button className="nx-dock-side right nx-hide-phone" onClick={() => openOverlay('apps')}>
-        <span style={{ ...mono, color: 'rgba(255,255,255,0.3)', fontSize: 8 }}>ALL APPS</span>
+        <span style={{ ...mono, color: 'rgba(255,255,255,0.3)', fontSize: 8 }}>SWIPE UP · ALL APPS</span>
         <ChevronUp size={12} style={{ color: 'rgba(0,245,255,0.4)' }} />
       </button>
     </nav>
@@ -389,21 +412,7 @@ function AppDock() {
 
 /* ------------------------------------------------------------------- shell */
 
-const PAGES: Partial<Record<View, ReactNode>> = {
-  agents: <AgentsView />,
-  tasks: <TasksView />,
-  calendar: <CalendarView />,
-  memory: <MemoryView />,
-  conversations: <ConversationsView />,
-  knowledge: <KnowledgeView />,
-  tools: <ToolsView />,
-  workflows: <WorkflowsView />,
-  network: <NetworkView />,
-  intel: <IntelView />,
-}
-
 export function Nexus() {
-  const view = useStore((s) => s.view)
   const phone = usePhone()
   const [newTask, setNewTask] = useState(false)
 
@@ -431,11 +440,12 @@ export function Nexus() {
         </section>
         {phone ? <Side tabs={[T.console, T.memory, T.monitor, T.search]} start="console" /> : <Side tabs={[T.console, T.search]} start="console" />}
       </main>
-      <PageWindow>{PAGES[view]}</PageWindow>
+      <Desktop phone={phone} />
       <VoiceBar />
       <AppDock />
       <ScanPanel />
-      <AppGrid />
+      <Launcher />
+      <ScanHologram />
       <SettingsPanel />
       <GesturePanel />
       <Notifications />

@@ -61,7 +61,11 @@ export function clampRect(r: Rect): Rect {
   return { x, y, w, h }
 }
 
-function firstRect(id: string, size: Partial<Rect> | undefined, n: number): Rect {
+/** Each app's preferred size, filled in by the registry. */
+export const defaultSizes: Record<string, { w: number; h: number }> = {}
+
+function firstRect(id: string, size_: Partial<Rect> | undefined, n: number): Rect {
+  const size: Partial<Rect> | undefined = size_ ?? defaultSizes[id]
   const s = saved()[id]
   if (s) return clampRect(s)
   const vw = window.innerWidth

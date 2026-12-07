@@ -100,6 +100,7 @@ MERV Core can manage computers that don't run MERV, through services they alread
 - "How busy is the server?": CPU, memory, disk and uptime.
 - "Restart the print spooler on the office PC" (with `merv-core actions on`): runs a command over SSH and reads the output.
 - "Connect to the server" / "disconnect": an SSH session that later commands reuse. It closes itself after 15 minutes idle.
+- The **Terminal** app (in the dock): an interactive shell on an enrolled computer with SSH and command access, with `merv-core actions on`. It goes through the same pinned host key and enrolled account as MERV's own commands. The audit log records who opened it, on which computer, and for how long; never what is typed.
 - "Send me a screenshot of the office PC" / "show me what the office PC is doing": its screen over RDP or VNC. The live view is a real remote-desktop stream in a window on your screen, not refreshed pictures. With `merv-core actions on` you can use it with your own mouse and keyboard, and MERV can click and type in it ("open Notepad on the office PC and write…"). He looks at the screen before each step.
 
 The dashboard's **Network & Devices** page shows the same list:

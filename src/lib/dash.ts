@@ -57,6 +57,8 @@ export type DashState = {
     brain: 'starting' | 'ready' | 'error'
     model: string
     uptimeS: number
+    /** How long the last answers took, in ms, oldest first. */
+    answerMs?: number[]
   }
   tasks: Task[]
   taskCounts: { open: number; overdue: number; done: number }
