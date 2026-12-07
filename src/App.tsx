@@ -13,6 +13,7 @@ import { Dashboard } from './ui/dash/Dashboard'
 import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
 import { useStore } from './store'
+import type { Check } from './lib/bridge'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
 import { createSpeaker, cycleVoice, currentVoiceName, unlockSpeech } from './lib/tts'
 import * as sfx from './lib/sfx'
@@ -81,6 +82,15 @@ const BARE_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}[\\s
 /** A leading vocative on a real command: "Merv, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
 
+
+/** "MERV online. All systems connected." — or which ones need a look. */
+function introLine(checks: Check[]): string {
+  const trouble = checks.filter((c) => c.state === 'fail' || c.state === 'warn').map((c) => c.name)
+  if (!checks.length) return 'MERV online.'
+  if (!trouble.length) return 'MERV online. All systems connected.'
+  const list = trouble.length === 1 ? trouble[0] : `${trouble.slice(0, -1).join(', ')} and ${trouble.at(-1)}`
+  return `MERV online. ${list} ${trouble.length === 1 ? 'needs' : 'need'} attention.`
+}
 
 /** Resolves once the bridge's start-up checks are done, or after `capMs`. */
 function checksSettled(capMs: number): Promise<void> {
@@ -610,6 +620,18 @@ export default function App() {
     })
 
     store.getState().setPhase('dormant')
+
+    // The intro, in his own voice. It used to be a recorded clip inherited
+    // from the project MERV was forked from, which said the wrong name; a
+    // line spoken by MERV's voice can only ever say his. It reports the
+    // start-up checks too, so a connector that failed is heard, not just
+    // shown. Not at login (quiet start), where nobody is listening yet.
+    if (!QUICK_BOOT) {
+      const intro = createSpeaker()
+      speaker.current = intro
+      intro.say(introLine(store.getState().checks))
+      void intro.end()
+    }
   }
 
   // -- dashboard actions ----------------------------------------------------

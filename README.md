@@ -539,11 +539,13 @@ chose.
 
 ## The boot sequence
 
-Power-up plays a four-beat start-up (`src/ui/Boot.tsx`): an
-"INITIATING SYSTEM" status bar with a segmented progress bar and boot log; then
-concentric reticle rings resolving into "M.E.R.V"; then a systems schematic;
-then the hexagonal core lighting up — with a start-up sound under it
-(`public/audio/boot-music.mp3`).
+Power-up plays a four-beat start-up (`src/ui/Boot.tsx`): a status bar whose
+log is the real start-up checks (Claude signed in, each connector's state);
+then concentric reticle rings resolving into "M.E.R.V"; then a systems
+schematic; then the hexagonal core lighting up. As the dashboard opens MERV
+says so in his own voice — "MERV online. All systems connected.", or which
+connector needs attention. Optional music under it goes in
+`public/audio/boot-music.mp3`.
 
 ---
 

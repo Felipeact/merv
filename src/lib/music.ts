@@ -2,7 +2,9 @@
  * Score.
  *
  * Three cues, all local files under public/audio/:
- *   boot-music — the MERV start-up sound, once, as the reactor comes up
+ *   boot-music — optional music under the start-up, once (no file ships: the
+ *                old clip said another assistant's name; MERV now speaks his
+ *                own intro, see App.tsx)
  *   ambient    — the opening music, once, alongside it
  *   work       — an industrial cue that loops while a tool is running
  *
@@ -11,7 +13,7 @@
  * is one you end up muting, and a muted assistant loses the sounds that
  * actually carry meaning — the wake tone, the tool tick, the completion chime.
  *
- * All of it is Kevin MacLeod (incompetech.com), CC BY 4.0 — free to use with
+ * The shipped files are Kevin MacLeod (incompetech.com), CC BY 4.0 — free to use with
  * attribution and safe on a monetised channel, unlike the actual film score,
  * which would be claimed within a day of upload.
  *
