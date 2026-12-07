@@ -83,3 +83,38 @@ test('a live view ends by itself when the computer stops answering', async () =>
   await new Promise((r) => setTimeout(r, 1500 * 3 + 600))
   assert.match(shown.at(-1).title, /stopped answering/)
 })
+
+test('list_computers shows the whole network and marks what MERV can control', async () => {
+  const { devicesServer } = await import('../bridge/devices.mjs')
+  const devices = makeDevices()
+  devices.add({ name: 'DESKTOP-HOME', platform: 'win32', ask: async () => ({}) })
+  const net = [
+    { name: 'desktop-home', host: 'DESKTOP-HOME', os: 'Windows', online: true, self: false },
+    { name: 'felipes-iphone', host: 'Felipes-iPhone', os: 'iPhone/iPad', online: true, self: false },
+    { name: 'merv-core', host: 'merv-core', os: 'Linux', online: true, self: true },
+    { name: 'old-laptop', host: 'old-laptop', os: 'Mac', online: false, self: false },
+  ]
+  const srv = devicesServer(devices, { tailnet: async () => net })
+  const t = srv.instance._registeredTools.list_computers
+  const r = await (t.handler ?? t.callback)({}, {})
+  const text = r.content[0].text
+
+  // The PC running MERV is controllable; the others are listed but not.
+  assert.match(text, /desktop-home \(Windows\) — MERV ready/)
+  assert.match(text, /can control/i)
+  assert.match(text, /felipes-iphone.*no MERV app/)
+  assert.match(text, /merv-core.*no MERV app/)
+  assert.match(text, /old-laptop.*offline/)
+  // The PC is only listed once (not duplicated as an "also on the network" row).
+  assert.equal((text.match(/desktop-home/gi) || []).length, 1)
+})
+
+test('list_computers falls back to MERV apps when Tailscale cannot be read', async () => {
+  const { devicesServer } = await import('../bridge/devices.mjs')
+  const devices = makeDevices()
+  devices.add({ name: 'DESKTOP-HOME', platform: 'win32', ask: async () => ({}) })
+  const srv = devicesServer(devices, { tailnet: async () => null })
+  const t = srv.instance._registeredTools.list_computers
+  const r = await (t.handler ?? t.callback)({}, {})
+  assert.match(r.content[0].text, /DESKTOP-HOME \(Windows\)/)
+})

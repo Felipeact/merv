@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { sameMachine } from './tailnet.mjs'
 
 /**
  * The computers MERV can open apps on.
@@ -93,9 +94,13 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * the computer being looked at.
  *
  * @param {ReturnType<typeof makeDevices>} devices
- * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string }} [opts]
+ * `tailnet` is an async function returning every device on the user's
+ * Tailscale network (bridge/tailnet.mjs), or null when Tailscale can't be
+ * read; list_computers uses it to show the whole network, not only the
+ * computers MERV can act on.
+ * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null> }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '' } = {}) {
+export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null } = {}) {
   const computer = z
     .union([z.string(), z.null()])
     .optional()
@@ -197,18 +202,72 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
   const tools = [
     tool(
       'list_computers',
-      'The computers MERV can reach right now ("list my PCs", "which computers are online"): each MERV ' +
-        'desktop app that is open and connected, at home or anywhere on the user\'s Tailscale network.',
+      'The computers and devices on the user\'s network ("list my PCs", "what devices are connected", ' +
+        '"which computers are online"). Shows every device on their Tailscale network — PCs, phones, the ' +
+        'Core — and marks which ones MERV can actually control (the ones running the MERV desktop app). ' +
+        'A device with no MERV app is listed but can only be controlled once MERV is installed and open on it.',
       {},
       async () => {
         const list = devices.list()
-        if (!list.length) return ok('None. The MERV desktop app has to be open on a computer for MERV to act on it.')
         const here = hereId()
-        return ok(
-          list
-            .map((d) => `${d.name} (${PLATFORM_NAME[d.platform] ?? d.platform})${d.id === here ? ' — the one the user is at' : ''}`)
-            .join('\n'),
+
+        let net = null
+        try {
+          net = tailnet ? await tailnet() : null
+        } catch {
+          net = null
+        }
+
+        // No network view: fall back to the MERV apps we can see.
+        if (!net || !net.length) {
+          if (!list.length)
+            return ok('No devices found. For MERV to control a computer, the MERV desktop app has to be open on it.')
+          return ok(
+            'Devices MERV can control (MERV app open):\n' +
+              list
+                .map(
+                  (d) =>
+                    `  • ${d.name} (${PLATFORM_NAME[d.platform] ?? d.platform})${d.id === here ? ' — the one the user is at' : ''}`,
+                )
+                .join('\n'),
+          )
+        }
+
+        // Match each MERV app to its network device so we don't list it twice.
+        const matched = new Set()
+        const controllable = []
+        const others = []
+        for (const n of net) {
+          const app = list.find((d) => sameMachine(n, d.name))
+          const whereHere = app && app.id === here ? ' — the one the user is at' : ''
+          const offline = n.online ? '' : ' — offline'
+          if (app) {
+            matched.add(app.id)
+            controllable.push(`  • ${n.name} (${n.os || 'device'}) — MERV ready${whereHere}${offline}`)
+          } else {
+            others.push(`  • ${n.name} (${n.os || 'device'}) — no MERV app${offline}`)
+          }
+        }
+        // A MERV app whose machine Tailscale didn't report (e.g. local bridge).
+        for (const d of list) {
+          if (matched.has(d.id)) continue
+          const whereHere = d.id === here ? ' — the one the user is at' : ''
+          controllable.push(`  • ${d.name} (${PLATFORM_NAME[d.platform] ?? d.platform}) — MERV ready${whereHere}`)
+        }
+
+        const parts = []
+        parts.push(
+          controllable.length
+            ? `MERV can control these (MERV app open):\n${controllable.join('\n')}`
+            : 'MERV can control none of them yet — no computer on the network has the MERV app open.',
         )
+        if (others.length) {
+          parts.push(
+            `Also on the network, but MERV can't control them (no MERV app):\n${others.join('\n')}\n` +
+              'To control one, install the MERV desktop app on it and open it.',
+          )
+        }
+        return ok(parts.join('\n\n'))
       },
     ),
     tool(

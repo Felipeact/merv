@@ -47,6 +47,7 @@ import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
+import { readTailnet } from './tailnet.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -519,6 +520,13 @@ computer the user is at (or one they name), even though you run elsewhere:
   what is in it. "Show what PC X is doing", "watch the office PC":
   live_view_computer (stop_live_view to end it). "List my PCs": list_computers. "Lock the PC": lock_computer. Shut down, restart or sleep:
   computer_power, and say so before you do it.
+- "List the devices on my network", "what's connected": list_computers shows
+  every device on their Tailscale network and marks which MERV can control.
+  You can only act on a computer running the MERV desktop app. If they ask to
+  control, screenshot or open apps on a device that has no MERV app (another
+  PC, a phone), say plainly that MERV has to be installed and open on it first
+  — you cannot reach into a device silently or in the background. Do not
+  pretend to control a device you cannot.
 
 `
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
@@ -1475,7 +1483,7 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone' }) }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet() }) }),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -1854,6 +1862,7 @@ wss.on('connection', (socket, req) => {
                 allowWrites: ALLOW_WRITES,
                 show: (blade) => send({ type: 'blade', blade }),
                 from: isPhone ? 'your phone' : 'MERV',
+                tailnet: () => readTailnet(),
               })),
             }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
