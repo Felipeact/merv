@@ -1,6 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { sameMachine } from './tailnet.mjs'
+import { describeInventory } from './network-tools.mjs'
 
 /**
  * The computers MERV can open apps on.
@@ -98,14 +99,28 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * Tailscale network (bridge/tailnet.mjs), or null when Tailscale can't be
  * read; list_computers uses it to show the whole network, not only the
  * computers MERV can act on.
- * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null> }} [opts]
+ * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: object | null }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null } = {}) {
+export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null } = {}) {
   const computer = z
     .union([z.string(), z.null()])
     .optional()
     .catch(undefined)
     .describe('Which computer, by name (see list_computers). Leave out for the one the user is at.')
+
+  /**
+   * The device is known, just not through a MERV app: say what does work for
+   * it rather than only "not connected".
+   */
+  function elsewhere(wanted, op) {
+    const r = network?.find?.(wanted)
+    if (!r || r.mervApp) return ''
+    if (r.enrolled?.ssh) {
+      return ` ${r.name} is enrolled for remote management over SSH (a terminal: remote_terminal, get_device_metrics), ` +
+        `but ${op === 'screenshot' || op === 'camera' ? 'pictures of its screen need' : 'this needs'} the MERV app on it, or remote desktop, which is not set up yet.`
+    }
+    return ` ${r.name} is on the network, but MERV can't control it: it has no MERV app and is not enrolled.`
+  }
 
   /** Run one op on the chosen computer and turn the answer into a tool result. */
   async function on(wanted, op, args) {
@@ -113,7 +128,7 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     if (!d) {
       return refuse(
         wanted
-          ? `No connected computer called "${wanted}". ${names(devices)}`
+          ? `No connected computer called "${wanted}". ${names(devices)}${elsewhere(wanted, op)}`
           : 'No computer is connected to act on. The MERV desktop app has to be open on it, with "Let MERV open and close apps here" on in its tray menu.',
       )
     }
@@ -165,7 +180,7 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
   async function startLive(wanted, minutes) {
     if (!show) return refuse('A live view needs a screen to show it on: ask from the MERV app or the phone page.')
     const d = devices.pick(wanted, hereId())
-    if (!d) return refuse(wanted ? `No connected computer called "${wanted}". ${names(devices)}` : 'No computer is connected.')
+    if (!d) return refuse(wanted ? `No connected computer called "${wanted}". ${names(devices)}${elsewhere(wanted, 'screenshot')}` : 'No computer is connected.')
     stopLive()
     const until = Date.now() + Math.min(LIVE_MAX_MS, Math.max(1, Number(minutes) || 2) * 60_000)
     const blade = { id: `live-${d.id}`, title: `${d.name} · live`, kind: 'image', size: 'wide', hold: 'sticky', live: true }
@@ -208,6 +223,15 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
         'A device with no MERV app is listed but can only be controlled once MERV is installed and open on it.',
       {},
       async () => {
+        // The whole inventory (LAN, VPN, Tailscale, enrolled computers) when
+        // the bridge has one (bridge/remote-inventory.mjs).
+        if (network) {
+          try {
+            return ok(describeInventory(await network.current(), { hereAppId: hereId() }))
+          } catch {
+            // Fall through to the Tailscale-only view.
+          }
+        }
         const list = devices.list()
         const here = hereId()
 

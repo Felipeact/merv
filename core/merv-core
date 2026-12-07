@@ -57,9 +57,25 @@ update() {
   (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
   # The service file may have changed with the update.
   root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
+  # Cores installed before remote management get its settings file.
+  [ -f /etc/merv/network-management.json ] || as_root_mc network init >/dev/null || true
   root systemctl restart merv-core
   echo "Updated and restarted."
 }
+
+# Remote management of other computers (scripts/computers.mjs). Enrolling
+# writes to /etc/merv, so it runs as root; MERV's own key and the audit log
+# belong to the service user.
+MERV_DATA="$MERV_HOME_DIR/.merv"
+computers_script() { echo "$MERV_APP/scripts/computers.mjs"; }
+as_root_mc() {
+  local rc=0
+  root env "MERV_HOME=$MERV_DATA" "PATH=$PATH" node "$(computers_script)" "$@" || rc=$?
+  # Anything root wrote under the service user's folder stays the user's.
+  [ -d "$MERV_DATA" ] && root chown -R "$MERV_USER": "$MERV_DATA" 2>/dev/null || true
+  return $rc
+}
+as_user_mc() { as_user env "MERV_HOME=$MERV_DATA" node "$(computers_script)" "$@"; }
 
 actions() {
   case "${1:-}" in
@@ -95,6 +111,21 @@ case "${1:-help}" in
   login) as_user claude ;;
   actions) actions "${2:-}" ;;
   lock-reset) lock_reset ;;
+  computers)
+    case "${2:-list}" in
+      test) as_user_mc test "${@:3}" ;;
+      *) as_user_mc list ;;
+    esac ;;
+  enroll) as_root_mc enroll "${@:2}" ;;
+  unenroll) as_root_mc unenroll "${@:2}" && root systemctl restart merv-core ;;
+  ssh-key) as_user_mc ssh-key "${@:2}" ;;
+  audit) as_user_mc audit "${2:-30}" ;;
+  network)
+    case "${2:-check}" in
+      init) as_root_mc network init ;;
+      edit) root "${EDITOR:-nano}" /etc/merv/network-management.json && as_user_mc network check && root systemctl restart merv-core ;;
+      *) as_user_mc network check ;;
+    esac ;;
   settings) root "${EDITOR:-nano}" "$ENV_FILE" && root systemctl restart merv-core ;;
   *)
     cat <<'HELP'
@@ -109,6 +140,16 @@ merv-core — MERV Core on this mini PC
   login           sign in to Claude again (if MERV says he's signed out)
   actions on|off  let MERV act (run phone Shortcuts, shell, files) or only answer
   lock-reset      forget the code, face and voice; MERV asks for them again
+
+  Other computers (no MERV needed on them):
+  ssh-key [rotate]          MERV Core's SSH key, and how to authorize it on a computer
+  enroll NAME HOST --platform windows|linux|mac --ssh USER [--ssh-port N]
+         [--rdp [PORT]] [--vnc [PORT]] [--network LABEL] [--no-commands] [--yes]
+                            let MERV manage a computer (checks and pins its host key)
+  unenroll NAME             stop managing it
+  computers [test NAME]     the enrolled computers / check MERV can sign in
+  network [check|init|edit] the network settings (/etc/merv/network-management.json)
+  audit [N]                 the last N remote-access events
   settings        edit /etc/merv/core.env, then restart
 HELP
     ;;

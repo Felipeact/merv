@@ -33,7 +33,7 @@ const OS_NAME = {
 }
 
 /**
- * @typedef {{ name: string, host: string, os: string, online: boolean, self: boolean, lastSeen: string | null }} NetDevice
+ * @typedef {{ name: string, host: string, os: string, online: boolean, self: boolean, lastSeen: string | null, addresses: string[] }} NetDevice
  */
 
 /** Turn `tailscale status --json` into a list. Pure, for tests. @returns {NetDevice[]} */
@@ -53,6 +53,7 @@ export function parseTailnet(status) {
       online: self ? true : Boolean(p?.Online),
       self,
       lastSeen: seen && !seen.startsWith('0001-') ? seen : null,
+      addresses: Array.isArray(p?.TailscaleIPs) ? p.TailscaleIPs.map(String) : [],
     }
   }
   const list = [one(status.Self, true), ...Object.values(status.Peer ?? {}).map((p) => one(p, false))].filter(Boolean)

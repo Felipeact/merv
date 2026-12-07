@@ -38,7 +38,7 @@ USER_HOME="$HOME"
 
 say "1/7  System packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq git curl ca-certificates xz-utils jq >/dev/null
+sudo apt-get install -y -qq git curl ca-certificates xz-utils jq openssh-client iproute2 >/dev/null
 
 say "2/7  Node.js $NODE_MAJOR"
 case "$(uname -m)" in
@@ -132,6 +132,19 @@ MERV_NODE=$NODE_DIR
 MERV_BRANCH=$BRANCH
 EOF
 sudo install -m 0755 "$APP/core/merv-core" /usr/local/bin/merv-core
+
+# Remote management of other computers (merv-core enroll): the settings file,
+# checked, and MERV Core's own SSH key. Nothing here opens a port or turns on
+# a service anywhere; computers are only reached once enrolled.
+if [ ! -f /etc/merv/network-management.json ]; then
+  sudo env "PATH=$PATH" MERV_HOME="$USER_HOME/.merv" node "$APP/scripts/computers.mjs" network init >/dev/null
+fi
+sudo chmod 0644 /etc/merv/network-management.json
+node "$APP/scripts/computers.mjs" network check || echo "Fix the settings above with: merv-core network edit"
+if [ ! -f "$USER_HOME/.merv/ssh/id_ed25519" ]; then
+  mkdir -p "$USER_HOME/.merv/ssh" && chmod 700 "$USER_HOME/.merv" "$USER_HOME/.merv/ssh"
+  ssh-keygen -q -t ed25519 -N '' -C "merv-core@$(hostname)" -f "$USER_HOME/.merv/ssh/id_ed25519"
+fi
 
 sudo tee /etc/systemd/system/merv-core.service >/dev/null <<EOF
 [Unit]

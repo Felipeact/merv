@@ -48,6 +48,11 @@ import { probeUrl, renderPage } from './page.mjs'
 import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
 import { readTailnet } from './tailnet.mjs'
+import { loadConfig as loadNetworkConfig } from './network-config.mjs'
+import { makeAudit, makeSessions } from './device-security.mjs'
+import { makeNetwork } from './remote-inventory.mjs'
+import { makeRemoteAccess } from './remote-access.mjs'
+import { networkServer } from './network-tools.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -281,6 +286,35 @@ const MCP_SERVERS = allowedServers(configuredServers(), process.env.MERV_MCP_SER
 /** The computers MERV can open apps on: every desktop app connected to this
  *  bridge, whichever conversation asks (bridge/devices.mjs). */
 const DEVICES = makeDevices()
+
+/**
+ * The rest of the user's devices: everything on their LAN, VPN and Tailscale
+ * networks, and the computers the administrator enrolled for remote
+ * management over services they already run (SSH), with no MERV on them
+ * (bridge/remote-inventory.mjs, remote-access.mjs). One inventory and one set
+ * of sessions for the whole bridge, like DEVICES.
+ */
+const NETWORK_CONFIG = loadNetworkConfig()
+for (const p of NETWORK_CONFIG.problems) console.warn(`[merv] network settings (${NETWORK_CONFIG.path}): ${p}`)
+const AUDIT = makeAudit({ enabled: NETWORK_CONFIG.config.security.auditSessions })
+const SESSIONS = makeSessions({
+  max: NETWORK_CONFIG.config.limits.maxConcurrentSessions,
+  idleMs: NETWORK_CONFIG.config.limits.sessionIdleTimeoutMinutes * 60_000,
+  audit: AUDIT,
+})
+const NETWORK = makeNetwork({
+  config: NETWORK_CONFIG.config,
+  readTailnet: () => readTailnet(),
+  apps: () => DEVICES.list(),
+  audit: AUDIT,
+})
+const REMOTE = makeRemoteAccess({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
+// Keep the inventory fresh in the background on the Core, where it matters.
+if (!DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)) NETWORK.start()
+const networkTools = (opts = {}) =>
+  DISABLED.has('network')
+    ? {}
+    : { merv_network: networkServer({ network: NETWORK, access: REMOTE, sessions: SESSIONS, allowWrites: ALLOW_WRITES, ...opts }) }
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -521,12 +555,28 @@ computer the user is at (or one they name), even though you run elsewhere:
   live_view_computer (stop_live_view to end it). "List my PCs": list_computers. "Lock the PC": lock_computer. Shut down, restart or sleep:
   computer_power, and say so before you do it.
 - "List the devices on my network", "what's connected": list_computers shows
-  every device on their Tailscale network and marks which MERV can control.
-  You can only act on a computer running the MERV desktop app. If they ask to
-  control, screenshot or open apps on a device that has no MERV app (another
-  PC, a phone), say plainly that MERV has to be installed and open on it first
-  — you cannot reach into a device silently or in the background. Do not
-  pretend to control a device you cannot.
+  the whole inventory — LAN, VPN, Tailscale, enrolled computers, MERV apps —
+  grouped by what you can do with each. "Find every computer", "look again":
+  discover_network_devices (thorough: true probes every address; slower).
+  "What is X", "is X on": inspect_computer, check_device_status.
+- Keep these apart, and say which one a device is: seen on the network;
+  a remote service answers (SSH/RDP/VNC); enrolled by the administrator;
+  sign-in verified; MERV app open. Being on the network NEVER means you can
+  control it. Only enrolled computers can be reached without the MERV app,
+  and only the administrator enrolls one, on the Core (merv-core enroll) —
+  you cannot, and must not suggest getting around it.
+- Enrolled computers with SSH: remote_terminal runs a command (Windows: cmd,
+  or powershell -Command "…"), get_device_metrics reads CPU, memory, disk and
+  uptime, connect_remote_computer / disconnect_remote_computer open and close
+  a session. SSH is a terminal, not a screen: it cannot take screenshots.
+  Screenshots, live view and apps need the MERV app on that computer; remote
+  desktop (RDP/VNC) is not set up on the Core yet, so say so rather than try.
+- A device you cannot reach over the user's own networks (LAN, VPN,
+  Tailscale) cannot be managed just because it is on the internet.
+- Report failures as they are (refused key, changed host identity, offline).
+  Never say you connected, ran something or took a picture unless the tool
+  said it worked. Say what you will run before running it; ask first for
+  anything destructive.
 
 `
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
@@ -1483,7 +1533,8 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet() }) }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK }) }),
+          ...networkTools({ who: 'a question by voice from the phone' }),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -1863,8 +1914,11 @@ wss.on('connection', (socket, req) => {
                 show: (blade) => send({ type: 'blade', blade }),
                 from: isPhone ? 'your phone' : 'MERV',
                 tailnet: () => readTailnet(),
+                network: DISABLED.has('network') ? null : NETWORK,
               })),
             }),
+        // The rest of their devices: discovery, and SSH to enrolled computers.
+        ...networkTools({ hereAppId: () => deviceId, who: isPhone ? 'the phone' : 'a MERV screen' }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')
