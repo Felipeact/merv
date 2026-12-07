@@ -17,6 +17,9 @@ import { validateConfig } from '../bridge/network-config.mjs'
 import { mergeInventory, parseComputers } from '../bridge/remote-inventory.mjs'
 import { networkServer } from '../bridge/network-tools.mjs'
 
+// MERV Core runs on Linux: file modes and '/' paths mean nothing on Windows.
+const posixOnly = { skip: process.platform === 'win32' && 'MERV Core is Linux-only' }
+
 const tmp = () => mkdtempSync(join(tmpdir(), 'merv-rd-'))
 /** The audit log writes in the background. */
 const flushed = () => new Promise((r) => setTimeout(r, 30))
@@ -105,7 +108,7 @@ test('renderer: images, fills, copies and layers make the picture; sync and blob
 
 // --- stored passwords --------------------------------------------------------------
 
-test('secrets: encrypted, bound to their computer, and never on disk in the clear', () => {
+test('secrets: encrypted, bound to their computer, and never on disk in the clear', posixOnly, () => {
   const dir = tmp()
   const opts = { store: join(dir, 'desktop-secrets.json'), keyPath: join(dir, 'home', 'secret.key') }
   assert.deepEqual(loadDesktopSecret('pc', 'rdp', opts), {}, 'none stored')

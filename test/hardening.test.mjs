@@ -16,6 +16,9 @@ import { parseFunnel, parseOwner } from '../bridge/tailnet.mjs'
 import { makeNetworkHttp } from '../bridge/network-http.mjs'
 import { networkServer } from '../bridge/network-tools.mjs'
 
+// MERV Core runs on Linux: file modes and '/' paths mean nothing on Windows.
+const posixOnly = { skip: process.platform === 'win32' && 'MERV Core is Linux-only' }
+
 const tmp = () => mkdtempSync(join(tmpdir(), 'merv-hard-'))
 const flushed = () => new Promise((r) => setTimeout(r, 30))
 const settings = (raw = null) => validateConfig(raw).config
@@ -180,7 +183,7 @@ test('ssh: refused keys count towards the lockout, then MERV stops trying', asyn
   assert.match((await loose.verify(record)).error, /won't trust its pinned host keys/)
 })
 
-test('restart: SSH control connections left from before are closed, not left unlisted', async () => {
+test('restart: SSH control connections left from before are closed, not left unlisted', posixOnly, async () => {
   const removed = []
   const ran = []
   const n = await closeStaleMasters({
@@ -288,7 +291,7 @@ test('audit: hash-chained across rotations, private, and an edit or a removal sh
 
 // --- credentials ------------------------------------------------------------------------
 
-test('permissions: credentials private, enrollment root\'s, and loose files are not used', () => {
+test('permissions: credentials private, enrollment root\'s, and loose files are not used', posixOnly, () => {
   const st = (mode, uid = 1000) => () => ({ mode: 0o100000 | mode, uid })
   const as = { uid: 1000 }
   assert.equal(fileProblem('/k', 'private', { ...as, stat: st(0o600) }), null)
