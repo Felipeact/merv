@@ -386,6 +386,32 @@ export function makeRemoteAccess({ network, sessions, audit, config, run = runSs
       return { metrics: m }
     },
 
+    /**
+     * The arguments for an interactive shell through the session: the same
+     * key, pinned host key and options as a command, with a terminal asked
+     * for (-tt) because the page is the terminal. Opens the session first if
+     * there isn't one, so the shell rides the session's control connection
+     * and closes with it.
+     */
+    async shellArgs(record, { cols = 100, rows = 30, identity = 'MERV' } = {}) {
+      const prep = await prepare(record)
+      if (prep.error) return prep
+      if (!prep.computer.allowCommands) {
+        return { error: `${prep.computer.name} is enrolled without command access (allowCommands is off), so it has no terminal.` }
+      }
+      const c = await this.connect(record, { identity })
+      if (c.error) return c
+      const cp = controlPath(prep.computer.name, controlDir)
+      const args = sshArgs({ ...prep, timeoutS: limits.connectionTimeoutSeconds, extra: ['-o', `ControlPath=${cp}`, '-o', 'ControlMaster=no'] })
+      args[args.indexOf('-T')] = '-tt'
+      // The size the page's terminal has. Unix shells only: Windows' OpenSSH
+      // sizes its console from the client.
+      const c2 = Math.max(20, Math.min(400, cols | 0))
+      const r2 = Math.max(5, Math.min(200, rows | 0))
+      if (prep.computer.platform !== 'windows') args.push(`stty cols ${c2} rows ${r2} 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l`)
+      return { args, session: c.session, computer: prep.computer }
+    },
+
     /** Sign in and out again: proves the key, the host key and the route. */
     async verify(record) {
       const r = await this.exec(record, 'echo merv-ok', { timeoutS: limits.connectionTimeoutSeconds + 5, what: 'verify' })

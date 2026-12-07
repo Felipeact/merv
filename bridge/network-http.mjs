@@ -76,6 +76,7 @@ export function makeNetworkHttp({
   desktop,
   sessions,
   audit,
+  terminals = null,
   allowWrites = false,
   who: page = 'the dashboard',
   readBody,
@@ -199,6 +200,13 @@ export function makeNetworkHttp({
           const ticket = desktop.ticket(r, { control, by: a.login ?? null })
           if (!ticket) return fail('The remote desktop closed before the view could open.')
           return reply(200, { ticket, control, protocol: d.desktop.protocol, warning: d.desktop.warning })
+        }
+        case '/net/terminal': {
+          // The Terminal app: a one-time pass for its socket (terminal.mjs).
+          if (!terminals) return fail('The Terminal is turned off on this MERV.')
+          const t = await terminals.ticket(r, { by: a.login ?? null, cols: Number(b.cols) || 100, rows: Number(b.rows) || 30, who })
+          if (t.error) return fail(t.error)
+          return reply(200, t)
         }
         case '/net/disconnect': {
           const closed = []

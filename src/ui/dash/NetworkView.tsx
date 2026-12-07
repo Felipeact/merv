@@ -331,6 +331,8 @@ const EVENT_LABEL: Record<string, string> = {
   'session-end': 'Session closed',
   terminal: 'Command',
   'terminal-result': 'Command finished',
+  'terminal-open': 'Terminal opened',
+  'terminal-close': 'Terminal closed',
   'desktop-open': 'Remote desktop',
   screenshot: 'Screenshot',
   'remote-input': 'Mouse/keyboard',

@@ -38,6 +38,7 @@ import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
+import { makeTerminals } from './terminal.mjs'
 import { dashServer, handleDash, importStores, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -51,6 +52,7 @@ import { readFunnel, readTailnet, readTailnetOwner } from './tailnet.mjs'
 import { loadConfig as loadNetworkConfig, NETWORK_CONFIG_PATH } from './network-config.mjs'
 import { PATHS as DEVICE_PATHS, credentialProblems, makeAudit, makeSessions } from './device-security.mjs'
 import { SECRET_PATHS } from './desktop-secrets.mjs'
+import { makeOs, makeVault } from './os.mjs'
 import { makeNetworkGuard, principalOf } from './network-auth.mjs'
 import { closeStaleMasters } from './remote-access.mjs'
 import { makeNetwork } from './remote-inventory.mjs'
@@ -71,6 +73,16 @@ import {
 // starts would inherit it, and any of them that is itself an Electron app
 // would start as bare Node instead.
 delete process.env.ELECTRON_RUN_AS_NODE
+
+// API keys saved from the Vault app (os.mjs), sealed on disk, into this
+// process's environment before anything reads it. A key the service sets
+// itself wins.
+const VAULT = makeVault({ file: join(MERV_HOME, 'vault.json'), keyPath: SECRET_PATHS.key })
+try {
+  VAULT.load()
+} catch (err) {
+  console.warn('[merv] could not read the vault:', err?.message ?? err)
+}
 
 const PORT = Number(process.env.MERV_BRIDGE_PORT ?? 8787)
 
@@ -364,12 +376,14 @@ const REMOTE = makeRemoteAccess({ network: NETWORK, sessions: SESSIONS, audit: A
 // mouse and keyboard.
 const REMOTE_DESKTOP = makeRemoteDesktop({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
 // The dashboard's Network & Devices page (bridge/network-http.mjs).
+const TERMINALS = makeTerminals({ access: REMOTE, sessions: SESSIONS, audit: AUDIT, allowWrites: ALLOW_WRITES })
 const handleNetwork = makeNetworkHttp({
   network: NETWORK,
   access: REMOTE,
   desktop: REMOTE_DESKTOP,
   sessions: SESSIONS,
   audit: AUDIT,
+  terminals: TERMINALS,
   allowWrites: ALLOW_WRITES,
   authorize: (req, path) => NET_GUARD.authorize(principal(req), { what: `the Network & Devices page (${path})` }),
   security: netSecurity,
@@ -392,6 +406,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     setTimeout(() => process.exit(0), 3000).unref()
     try {
       REMOTE_DESKTOP.stopAll()
+      TERMINALS.stopAll()
       SESSIONS.endAll('MERV is shutting down')
     } catch {}
     const logged = NETWORK_ON ? AUDIT.log('service-stop', { signal: sig }) : Promise.resolve()
@@ -1096,6 +1111,9 @@ const handleRequest = async (req, res) => {
   // The Network & Devices page: the same inventory and sessions as merv_network.
   if (!DISABLED.has('network') && (await handleNetwork(req, res, cors))) return
 
+  // MERV's apps: files, vault, weather, search, maps, backup, music (os.mjs).
+  if (await osHandler()(req, res, cors)) return
+
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
   if (
     await handleDash(req, res, cors, {
@@ -1496,7 +1514,7 @@ const wss = new WebSocketServer({
     const path = (req.url ?? '/').split('?')[0]
     // /desktop is the live view of a remote desktop (remote-desktop.mjs): the
     // same checks as the agent socket, plus a one-time ticket checked on connect.
-    if (path !== '/' && path !== '/ws' && !(path === '/desktop' && !DISABLED.has('network'))) {
+    if (path !== '/' && path !== '/ws' && !((path === '/desktop' || path === '/term') && !DISABLED.has('network'))) {
       console.warn(`[merv] rejected websocket on path ${path}`)
       return done(false, 403, 'Forbidden')
     }
@@ -1606,6 +1624,76 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
+let handleOs = null
+function osHandler() {
+  handleOs ??= makeOs({
+    home: MERV_HOME,
+    roots: [WORKSPACE, ...(process.env.MERV_FILE_ROOTS ?? '').split(',').map((s) => s.trim()).filter(Boolean)],
+    devices: DEVICES,
+    vault: VAULT,
+    ask: answerText,
+    originOk: (req) => Boolean(req.headers.origin) && originAllowed(req.headers.origin),
+  })
+  return handleOs
+}
+
+/** How each app wants its answer. */
+const TEXT_MODES = {
+  general: '',
+  code: `You are answering in the Code AI app. Write code in fenced blocks with the language named, explain briefly, and prefer complete, runnable answers. Use the workspace's files when the question is about them.`,
+  mail: `You are answering in the Mail app, using the user's email connector. When asked to list messages, end with one fenced \`\`\`json block: an array of {"from","subject","snippet","date","id","unread"}. Never send an email without the user saying so in this request; drafting is fine.`,
+  comms: `You are answering in the Comms app, using the user's messaging connectors (Slack and the like) and their phone. When asked to list conversations or messages, end with one fenced \`\`\`json block: an array of {"from","channel","text","date"}. Never send a message without the user saying so in this request.`,
+  analyze: `You are answering in the Analyzer app. Analyse what you are given (text, data, a web address, a question about MERV's systems) and answer with a short summary first, then findings as a list, then recommendations. Use markdown.`,
+  page: `You are answering in MervWeb, MERV's browser, about the page the user has open. Its address and text follow. Answer about it directly, in markdown.`,
+}
+
+/**
+ * A question answered in text, for the apps that show MERV's answer (os.mjs
+ * /os/ask): the same agent, tools and policy as the voice, with no screen to
+ * draw on and no voice to keep short.
+ */
+async function answerText(question, { mode = 'general' } = {}) {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 150_000)
+  async function* once() {
+    yield { type: 'user', message: { role: 'user', content: question }, parent_tool_use_id: null }
+  }
+  try {
+    const session = query({
+      prompt: once(),
+      options: {
+        mcpServers: {
+          ...MCP_SERVERS,
+          merv_dash: dashServer(),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'the MERV apps', tailnet: () => readTailnet() }) }),
+        },
+        systemPrompt: [
+          PROMPT_CORE,
+          `Right now it is ${new Date().toString()}.\n\n`,
+          PROMPT_DASH,
+          PROMPT_TOOLS,
+          'RIGHT NOW: TEXT ON A SCREEN. This answer is read, not spoken: markdown, lists and code blocks are welcome; length should fit the question.\n\n',
+          TEXT_MODES[mode] ?? '',
+        ].join(''),
+        ...baseOptions(),
+        maxTurns: 20,
+        abortController: abort,
+      },
+    })
+    let answer = ''
+    for await (const msg of session) {
+      if (msg.type !== 'result') continue
+      answer = msg.subtype === 'success' ? (msg.result ?? '') : (RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default)
+    }
+    return answer
+  } catch (err) {
+    if (abort.signal.aborted) return 'That took too long. Try a narrower question.'
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function answerHeadless(question, { actions = false, wear = 'phone', netAuth = async () => ({ ok: true, login: null }), who = 'a question by voice from the phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
@@ -1815,6 +1903,20 @@ wss.on('connection', (socket, req) => {
       console.warn('[merv] desktop live view failed:', err?.message ?? err)
       socket.close(1011, '512')
     })
+    return
+  }
+  if (reqUrl.pathname === '/term') {
+    // The Terminal app's shell (terminal.mjs): the same checks as the live view.
+    const who = principal(req)
+    NET_GUARD.authorize(who, { what: 'a terminal' })
+      .then((a) => {
+        if (!a.ok) return socket.close(4403, 'Not allowed')
+        return TERMINALS.attach(socket, reqUrl.searchParams.get('ticket') ?? '', { by: who.login })
+      })
+      .catch((err) => {
+        console.warn('[merv] terminal failed:', err?.message ?? err)
+        socket.close(1011, 'Terminal failed')
+      })
     return
   }
   const isPhone = fromPhone(req)

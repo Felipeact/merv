@@ -463,6 +463,18 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
       },
     ),
     tool(
+      'music',
+      'Control Spotify (or whatever is playing) on the user\'s computer: play/pause, next, previous, volume, ' +
+        'what is playing now, or open something in the Spotify app. "Pause the music", "next song", "what\'s playing", ' +
+        '"play some jazz on Spotify" (open with uri spotify:search:jazz, then play_pause if it does not start).',
+      {
+        action: z.enum(['play_pause', 'next', 'previous', 'volume_up', 'volume_down', 'mute', 'now_playing', 'open']),
+        uri: z.string().optional().describe('For open: spotify:search:<words>, spotify:playlist:<id>, or an open.spotify.com link.'),
+        computer,
+      },
+      async (args) => on(args.computer, 'media', { action: args.action, uri: args.uri }),
+    ),
+    tool(
       'lock_computer',
       'Lock one of the user\'s computers (the sign-in screen comes up).',
       { computer },

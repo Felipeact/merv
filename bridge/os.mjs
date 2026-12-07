@@ -1,0 +1,666 @@
+import { execFile } from 'node:child_process'
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, copyFileSync, createWriteStream, renameSync } from 'node:fs'
+import { readdir, stat, rm, mkdir, rename, writeFile, readFile, statfs } from 'node:fs/promises'
+import { join, resolve, relative, isAbsolute, extname, basename, dirname, sep } from 'node:path'
+import { ensureKey, seal, unseal } from './desktop-secrets.mjs'
+import { fetchText, openRemote, vetTarget } from './net.mjs'
+
+/**
+ * The bridge side of MERV's apps (src/ui/nexus/apps): the things a window
+ * needs that a web page cannot do for itself.
+ *
+ *   /os/files     MERV's own folders: list, preview, download, upload, rename,
+ *                 delete. Never the whole disk: only the roots MERV already
+ *                 reads (his workspace and MERV_FILE_ROOTS).
+ *   /os/storage   how full the disk is, and what MERV keeps.
+ *   /os/vault     API keys, sealed with AES-256-GCM under MERV's secret key.
+ *                 Write-only: a saved key is never sent back, only whether
+ *                 there is one. Loaded into the bridge's environment at start.
+ *   /os/profile   the user's name and what they call the assistant.
+ *   /os/weather   Open-Meteo, or OpenWeather when there is a key.
+ *   /os/search    web results: Google Programmable Search with a key and an
+ *                 engine id, DuckDuckGo otherwise.
+ *   /os/videos    YouTube results, played in the youtube-nocookie player.
+ *   /os/geo       place search (OpenStreetMap Nominatim).
+ *   /os/tile      map tiles (OpenStreetMap), cached on disk.
+ *   /os/sync      backup of tasks, schedule, memory and workflows to a git
+ *                 repository the user names in the vault.
+ *   /os/device    music and power on the user's computers, through the MERV
+ *                 desktop app on them (desktop/device.cjs).
+ *   /os/ask       a question answered in text, for the apps that show MERV's
+ *                 answer rather than speak it (Code AI, Mail, Analyzer).
+ *
+ * Every outbound request goes through net.mjs, so none of it can be pointed
+ * at the LAN. Everything here is behind the screen lock (server.mjs), and
+ * anything that changes something needs an Origin MERV trusts.
+ */
+
+export const VAULT_KEYS = Object.freeze({
+  GEMINI_API_KEY: 'Gemini API key',
+  OPENAI_API_KEY: 'OpenAI API key',
+  GROQ_API_KEY: 'Groq API key',
+  OPENROUTER_API_KEY: 'OpenRouter API key',
+  ELEVENLABS_API_KEY: 'ElevenLabs API key (voice)',
+  OPENWEATHER_API_KEY: 'OpenWeather API key',
+  GOOGLE_CSE_KEY: 'Google Programmable Search API key',
+  GOOGLE_CSE_ID: 'Custom Search Engine ID',
+  MERV_SYNC_GIT_URL: 'Git URL for memory backup',
+  MERV_SECRET_NOTE: 'Secret key (your own, for your tools)',
+})
+
+const MAX_UPLOAD = 200 * 1024 * 1024
+const MAX_TEXT_SAVE = 2 * 1024 * 1024
+const TILE_UA = 'MERV-personal-assistant/1.0 (self-hosted)'
+
+/* ------------------------------------------------------------------ vault */
+
+export function makeVault({ file, keyPath }) {
+  const aad = (name) => `vault:${name}`
+  function read() {
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8'))
+      return raw && typeof raw === 'object' && raw.secrets ? raw : { secrets: {} }
+    } catch {
+      return { secrets: {} }
+    }
+  }
+  function write(data) {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const tmp = `${file}.tmp`
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
+    renameSync(tmp, file)
+    try {
+      chmodSync(file, 0o600)
+    } catch {}
+  }
+  return {
+    /** Which keys are saved, and when. Never the keys. */
+    list() {
+      const s = read().secrets
+      return Object.entries(VAULT_KEYS).map(([name, label]) => ({
+        name,
+        label,
+        saved: Boolean(s[name]),
+        at: s[name]?.at ?? null,
+        // Set outside the vault (the service's environment): in use, not ours to change.
+        fromEnv: !s[name] && Boolean(process.env[name]?.trim()),
+      }))
+    },
+    set(name, value) {
+      if (!Object.hasOwn(VAULT_KEYS, name)) throw new Error('unknown key')
+      const data = read()
+      if (value === null || value === '') {
+        delete data.secrets[name]
+        write(data)
+        if (process.env[name] !== undefined && !this.envOwned?.has(name)) delete process.env[name]
+        return
+      }
+      const v = String(value).trim()
+      if (v.length > 4096 || /[\r\n\0]/.test(v)) throw new Error('That does not look like a key.')
+      const key = ensureKey(keyPath)
+      data.secrets[name] = { ...seal(key, aad(name), v), at: new Date().toISOString() }
+      write(data)
+      process.env[name] = v
+    },
+    get(name) {
+      const box = read().secrets[name]
+      if (!box) return process.env[name]?.trim() || null
+      try {
+        return unseal(ensureKey(keyPath), aad(name), box)
+      } catch {
+        return null
+      }
+    },
+    /** At start: saved keys into the environment, unless the service set its own. */
+    load() {
+      const owned = new Set()
+      for (const name of Object.keys(VAULT_KEYS)) {
+        if (process.env[name]?.trim()) {
+          owned.add(name)
+          continue
+        }
+        const v = this.get(name)
+        if (v) process.env[name] = v
+      }
+      this.envOwned = owned
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+const run = (cmd, args, opts = {}) =>
+  new Promise((res) => {
+    execFile(cmd, args, { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) =>
+      res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }),
+    )
+  })
+
+async function fetchJson(url, { timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024 } = {}) {
+  const r = await fetchText(url, { timeoutMs, maxBytes, accept: 'application/json' })
+  return JSON.parse(r.text)
+}
+
+async function fetchBytes(url, { timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024, headers = {} } = {}) {
+  const { res } = await openRemote(vetTarget(url), { accept: 'image/*', 'accept-encoding': 'identity', ...headers }, timeoutMs)
+  if (res.statusCode !== 200) {
+    res.resume()
+    throw Object.assign(new Error(`upstream said ${res.statusCode}`), { status: 502 })
+  }
+  const chunks = []
+  let size = 0
+  for await (const c of res) {
+    size += c.length
+    if (size > maxBytes) {
+      res.destroy()
+      throw Object.assign(new Error('too large'), { status: 413 })
+    }
+    chunks.push(c)
+  }
+  return { body: Buffer.concat(chunks), type: String(res.headers['content-type'] ?? '') }
+}
+
+const decodeEntities = (s) =>
+  String(s)
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Credentials out of anything git says, before it reaches a page or a log. */
+export const scrubUrl = (s) => String(s).replace(/(\w+:\/\/)[^/@\s]+@/g, '$1***@')
+
+const TYPES = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.pdf': 'application/pdf', '.json': 'application/json',
+}
+const TEXTY = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|ini|cfg|conf|xml|html?|css|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|c|h|cpp|hpp|cs|sh|bash|zsh|ps1|sql|env\.example)$/i
+
+/* ------------------------------------------------------------------- files */
+
+/**
+ * A path the page named, inside one of the roots, with symlinks resolved and
+ * checked again so a link can't lead out.
+ */
+async function within(roots, rootIndex, rel) {
+  const root = roots[Number(rootIndex)]
+  if (!root) throw Object.assign(new Error('No such folder.'), { status: 404 })
+  const clean = String(rel ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+  if (clean.split('/').some((p) => p === '..')) throw Object.assign(new Error('Not allowed.'), { status: 403 })
+  const full = resolve(root, clean)
+  const rr = relative(root, full)
+  if (rr.startsWith('..') || isAbsolute(rr)) throw Object.assign(new Error('Not allowed.'), { status: 403 })
+  // The real path, where it exists, must still be under the root's real path.
+  const { realpath } = await import('node:fs/promises')
+  let realRoot = root
+  try {
+    realRoot = await realpath(root)
+  } catch {}
+  try {
+    const real = await realpath(full)
+    const r2 = relative(realRoot, real)
+    if (r2.startsWith('..') || isAbsolute(r2)) throw Object.assign(new Error('Not allowed.'), { status: 403 })
+  } catch (e) {
+    if (e.status) throw e
+  }
+  return { root, full, rel: rr.split(sep).join('/') }
+}
+
+/* -------------------------------------------------------------------- the API */
+
+export function makeOs({ home, roots, devices, vault, ask = null, originOk = () => true }) {
+  const rootList = () => roots.filter((r) => existsSync(r))
+  const profileFile = join(home, 'profile.json')
+  const tileDir = join(home, 'cache', 'tiles')
+  const syncDir = join(home, 'sync')
+  let syncing = null
+  let lastSync = null
+
+  function profile() {
+    try {
+      return JSON.parse(readFileSync(profileFile, 'utf8'))
+    } catch {
+      return { username: '', fullName: '', assistantName: 'MERV', city: '' }
+    }
+  }
+
+  async function weather(q, lat, lon) {
+    let place = null
+    if ((lat === null || lon === null) && q) {
+      const g = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=${encodeURIComponent(q)}`)
+      const hit = g.results?.[0]
+      if (!hit) throw Object.assign(new Error(`No place called "${q}".`), { status: 404 })
+      lat = hit.latitude
+      lon = hit.longitude
+      place = [hit.name, hit.admin1, hit.country_code].filter(Boolean).join(', ')
+    }
+    if (lat === null || lon === null) throw Object.assign(new Error('Which city?'), { status: 400 })
+    const key = vault.get('OPENWEATHER_API_KEY')
+    if (key) {
+      const w = await fetchJson(`https://api.openweathermap.org/data/2.5/weather?units=metric&lat=${lat}&lon=${lon}&appid=${encodeURIComponent(key)}`)
+      const f = await fetchJson(`https://api.openweathermap.org/data/2.5/forecast?units=metric&cnt=40&lat=${lat}&lon=${lon}&appid=${encodeURIComponent(key)}`).catch(() => null)
+      const days = new Map()
+      for (const it of f?.list ?? []) {
+        const d = it.dt_txt.slice(0, 10)
+        const cur = days.get(d) ?? { date: d, max: -99, min: 99, text: it.weather?.[0]?.description ?? '' }
+        cur.max = Math.max(cur.max, it.main.temp_max)
+        cur.min = Math.min(cur.min, it.main.temp_min)
+        if (it.dt_txt.endsWith('12:00:00')) cur.text = it.weather?.[0]?.description ?? cur.text
+        days.set(d, cur)
+      }
+      return {
+        source: 'OpenWeather',
+        place: place ?? [w.name, w.sys?.country].filter(Boolean).join(', '),
+        now: { temp: w.main?.temp, feels: w.main?.feels_like, humidity: w.main?.humidity, wind: w.wind?.speed * 3.6, text: w.weather?.[0]?.description ?? '', code: w.weather?.[0]?.id },
+        days: [...days.values()].slice(0, 5),
+      }
+    }
+    const w = await fetchJson(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=5`,
+    )
+    return {
+      source: 'Open-Meteo',
+      place: place ?? `${Number(lat).toFixed(2)}, ${Number(lon).toFixed(2)}`,
+      now: {
+        temp: w.current?.temperature_2m,
+        feels: w.current?.apparent_temperature,
+        humidity: w.current?.relative_humidity_2m,
+        wind: w.current?.wind_speed_10m,
+        text: WMO[w.current?.weather_code] ?? '',
+        code: w.current?.weather_code,
+      },
+      days: (w.daily?.time ?? []).map((d, i) => ({ date: d, max: w.daily.temperature_2m_max[i], min: w.daily.temperature_2m_min[i], text: WMO[w.daily.weather_code[i]] ?? '' })),
+    }
+  }
+
+  async function search(q) {
+    const key = vault.get('GOOGLE_CSE_KEY')
+    const cx = vault.get('GOOGLE_CSE_ID')
+    if (key && cx) {
+      const r = await fetchJson(`https://www.googleapis.com/customsearch/v1?num=10&key=${encodeURIComponent(key)}&cx=${encodeURIComponent(cx)}&q=${encodeURIComponent(q)}`)
+      return {
+        source: 'Google',
+        results: (r.items ?? []).map((i) => ({ title: i.title, url: i.link, snippet: i.snippet ?? '', image: i.pagemap?.cse_thumbnail?.[0]?.src ?? null })),
+      }
+    }
+    const page = await fetchText(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, { timeoutMs: 12_000, maxBytes: 2 * 1024 * 1024 })
+    const results = []
+    // One block per result, so each snippet stays with its own title.
+    for (const block of page.text.split(/(?=<a[^>]+class="result__a")/).slice(1)) {
+      if (results.length >= 12) break
+      const a = /^<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block)
+      if (!a) continue
+      let href = a[1].replace(/&amp;/g, '&')
+      const uddg = /[?&]uddg=([^&]+)/.exec(href)
+      if (uddg) href = decodeURIComponent(uddg[1])
+      if (href.startsWith('//')) href = `https:${href}`
+      if (!/^https?:\/\//.test(href) || /duckduckgo\.com\/y\.js/.test(href)) continue
+      const sn = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/.exec(block)
+      results.push({ title: decodeEntities(a[2]), url: href, snippet: decodeEntities(sn?.[1] ?? ''), image: null })
+    }
+    return { source: 'DuckDuckGo', results }
+  }
+
+  async function videos(q) {
+    const page = await fetchText(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=en`, { timeoutMs: 12_000, maxBytes: 6 * 1024 * 1024 })
+    const m = /var ytInitialData = (\{[\s\S]*?\});<\/script>/.exec(page.text)
+    if (!m) return { results: [] }
+    const data = JSON.parse(m[1])
+    const out = []
+    const walk = (o) => {
+      if (!o || typeof o !== 'object' || out.length >= 18) return
+      if (o.videoRenderer?.videoId) {
+        const v = o.videoRenderer
+        out.push({
+          id: v.videoId,
+          title: v.title?.runs?.map((r) => r.text).join('') ?? '',
+          channel: v.ownerText?.runs?.[0]?.text ?? '',
+          length: v.lengthText?.simpleText ?? '',
+          views: v.shortViewCountText?.simpleText ?? '',
+          thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
+        })
+        return
+      }
+      for (const k of Object.keys(o)) walk(o[k])
+    }
+    walk(data)
+    return { results: out }
+  }
+
+  async function sync({ dry = false } = {}) {
+    const url = vault.get('MERV_SYNC_GIT_URL')
+    if (!url) return { error: 'Add a Git URL in the Vault first (Git URL for memory backup).' }
+    if (!/^(https:\/\/|git@|ssh:\/\/)/.test(url)) return { error: 'The Git URL must start with https://, ssh:// or git@.' }
+    if (dry) return { ok: true }
+    if (syncing) return syncing
+    syncing = (async () => {
+      mkdirSync(syncDir, { recursive: true, mode: 0o700 })
+      const git = (...a) => run('git', a, { cwd: syncDir, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+      if (!existsSync(join(syncDir, '.git'))) {
+        const i = await git('init', '-q', '-b', 'main')
+        if (i.code) return { error: `git is not available: ${i.stderr.trim().slice(0, 200)}` }
+        await git('config', 'user.name', 'MERV')
+        await git('config', 'user.email', 'merv@localhost')
+      }
+      // Only what MERV remembers: never keys, the lock, the audit log or tokens.
+      const copied = []
+      for (const f of ['tasks.json', 'schedule.json', 'memory.json', 'workflows.json', 'profile.json']) {
+        const src = join(home, f)
+        if (existsSync(src)) {
+          copyFileSync(src, join(syncDir, f))
+          copied.push(f)
+        }
+      }
+      writeFileSync(join(syncDir, 'README.md'), '# MERV backup\n\nTasks, schedule, memory and workflows, as MERV keeps them. Written by MERV; no keys or passwords are in here.\n')
+      await git('add', '-A')
+      const c = await git('commit', '-q', '-m', `MERV backup ${new Date().toISOString()}`)
+      const nothing = c.code !== 0 && /nothing to commit/.test(c.stdout + c.stderr)
+      const p = await git('push', '-q', url, 'HEAD:main')
+      if (p.code) return { error: `The push failed: ${scrubUrl(p.stderr.trim()).slice(-300)}` }
+      const head = await git('rev-parse', '--short', 'HEAD')
+      lastSync = { at: new Date().toISOString(), commit: head.stdout.trim(), files: copied, changed: !nothing }
+      writeFileSync(join(home, 'sync-state.json'), JSON.stringify(lastSync))
+      return { ok: true, ...lastSync }
+    })().finally(() => {
+      syncing = null
+    })
+    return syncing
+  }
+
+  function syncState() {
+    const url = vault.get('MERV_SYNC_GIT_URL')
+    let last = lastSync
+    if (!last) {
+      try {
+        last = JSON.parse(readFileSync(join(home, 'sync-state.json'), 'utf8'))
+      } catch {}
+    }
+    let remote = null
+    if (url) {
+      remote = scrubUrl(url).replace(/^https:\/\//, '')
+    }
+    return { configured: Boolean(url), remote, last, running: Boolean(syncing) }
+  }
+
+  async function dirSize(dir, depth = 0) {
+    let total = 0
+    let entries = []
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return 0
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name)
+      if (e.isSymbolicLink()) continue
+      if (e.isDirectory()) total += depth < 6 ? await dirSize(p, depth + 1) : 0
+      else {
+        try {
+          total += (await stat(p)).size
+        } catch {}
+      }
+    }
+    return total
+  }
+
+  async function body(req, max = 64 * 1024) {
+    let text = ''
+    for await (const chunk of req) {
+      text += chunk
+      if (text.length > max) throw Object.assign(new Error('too large'), { status: 413 })
+    }
+    return text ? JSON.parse(text) : {}
+  }
+
+  return async function handle(req, res, cors) {
+    const url = new URL(req.url ?? '/', 'http://bridge')
+    if (!url.pathname.startsWith('/os/')) return false
+    const p = url.pathname
+    const q = url.searchParams
+    const json = (code, data) => {
+      res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(data))
+      return true
+    }
+    const writing = req.method !== 'GET'
+    if (writing && !originOk(req)) return json(403, { error: 'Origin required' })
+    try {
+      /* ---------- files */
+      if (p === '/os/files' && req.method === 'GET') {
+        const list = rootList()
+        if (!q.has('root')) return json(200, { roots: list.map((r, i) => ({ i, name: basename(r) || r, path: r })) })
+        const { full, rel } = await within(list, q.get('root'), q.get('path'))
+        const entries = await readdir(full, { withFileTypes: true })
+        const items = []
+        for (const e of entries.slice(0, 2000)) {
+          if (e.name.startsWith('.') && q.get('hidden') !== '1') continue
+          try {
+            const s = await stat(join(full, e.name))
+            items.push({ name: e.name, dir: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, modified: s.mtime.toISOString() })
+          } catch {}
+        }
+        items.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name))
+        return json(200, { path: rel === '' ? '' : rel, items })
+      }
+      if (p === '/os/files/raw' && req.method === 'GET') {
+        const { full } = await within(rootList(), q.get('root'), q.get('path'))
+        const s = await stat(full)
+        if (!s.isFile()) return json(400, { error: 'Not a file.' })
+        const ext = extname(full).toLowerCase()
+        const download = q.get('download') === '1'
+        // Shown as the page asks, but never as a page of its own: anything
+        // that could script runs as text, in a sandbox, on its own.
+        const type = TYPES[ext] ?? (TEXTY.test(full) || s.size < 1 ? 'text/plain; charset=utf-8' : 'application/octet-stream')
+        res.writeHead(200, {
+          ...cors,
+          'content-type': type,
+          'content-length': s.size,
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "sandbox; default-src 'none'",
+          'content-disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(full))}`,
+          'cache-control': 'no-store',
+        })
+        createReadStream(full).pipe(res)
+        return true
+      }
+      if (p === '/os/files/text' && req.method === 'GET') {
+        const { full } = await within(rootList(), q.get('root'), q.get('path'))
+        const s = await stat(full)
+        if (s.size > MAX_TEXT_SAVE) return json(413, { error: 'Too big to open as text.' })
+        return json(200, { text: await readFile(full, 'utf8'), size: s.size })
+      }
+      if (p === '/os/files/upload' && req.method === 'PUT') {
+        const { full } = await within(rootList(), q.get('root'), q.get('path'))
+        const len = Number(req.headers['content-length'] ?? 0)
+        if (len > MAX_UPLOAD) return json(413, { error: 'Files up to 200 MB.' })
+        if (existsSync(full) && q.get('replace') !== '1') return json(409, { error: 'A file with that name is already there.' })
+        await mkdir(dirname(full), { recursive: true })
+        const tmp = `${full}.uploading`
+        await new Promise((ok, bad) => {
+          let n = 0
+          const out = createWriteStream(tmp, { mode: 0o640 })
+          req.on('data', (c) => {
+            n += c.length
+            if (n > MAX_UPLOAD) {
+              req.destroy()
+              out.destroy()
+              bad(Object.assign(new Error('Files up to 200 MB.'), { status: 413 }))
+            }
+          })
+          req.pipe(out)
+          out.on('finish', ok)
+          out.on('error', bad)
+          req.on('error', bad)
+        }).catch(async (e) => {
+          await rm(tmp, { force: true })
+          throw e
+        })
+        await rename(tmp, full)
+        return json(200, { ok: true })
+      }
+      if (p === '/os/files' && req.method === 'POST') {
+        const b = await body(req, MAX_TEXT_SAVE + 4096)
+        const list = rootList()
+        const { full, rel } = await within(list, b.root, b.path)
+        if (rel === '') return json(400, { error: 'Not the folder itself.' })
+        switch (b.op) {
+          case 'mkdir':
+            await mkdir(full, { recursive: true })
+            return json(200, { ok: true })
+          case 'delete':
+            await rm(full, { recursive: true, force: false })
+            return json(200, { ok: true })
+          case 'rename': {
+            const to = await within(list, b.root, join(dirname(rel), String(b.to ?? '')))
+            if (basename(to.full) !== String(b.to ?? '').trim() || !String(b.to ?? '').trim()) return json(400, { error: 'A plain name, please.' })
+            if (existsSync(to.full)) return json(409, { error: 'Something is already called that.' })
+            await rename(full, to.full)
+            return json(200, { ok: true })
+          }
+          case 'write':
+            if (typeof b.text !== 'string' || b.text.length > MAX_TEXT_SAVE) return json(400, { error: 'Text up to 2 MB.' })
+            await mkdir(dirname(full), { recursive: true })
+            await writeFile(full, b.text, 'utf8')
+            return json(200, { ok: true })
+          default:
+            return json(400, { error: 'unknown op' })
+        }
+      }
+
+      /* ---------- storage */
+      if (p === '/os/storage') {
+        let disk = null
+        try {
+          const s = await statfs(home)
+          disk = { total: s.blocks * s.bsize, free: s.bavail * s.bsize }
+        } catch {}
+        const parts = []
+        for (const [name, dir] of [['Memory & tasks', null], ['Workspace', roots[0]], ['Map cache', tileDir], ['Backups', join(home, 'backups')], ['Sync copy', syncDir]]) {
+          if (dir === null) {
+            let n = 0
+            for (const f of ['tasks.json', 'schedule.json', 'memory.json', 'workflows.json', 'profile.json']) {
+              try {
+                n += (await stat(join(home, f))).size
+              } catch {}
+            }
+            parts.push({ name, bytes: n })
+          } else if (dir) parts.push({ name, bytes: await dirSize(dir) })
+        }
+        return json(200, { disk, parts, home })
+      }
+
+      /* ---------- vault */
+      if (p === '/os/vault') {
+        if (req.method === 'GET') return json(200, { keys: vault.list() })
+        const b = await body(req)
+        vault.set(String(b.name ?? ''), b.value === null ? null : String(b.value ?? ''))
+        return json(200, { keys: vault.list() })
+      }
+
+      /* ---------- profile */
+      if (p === '/os/profile') {
+        if (req.method === 'GET') return json(200, profile())
+        const b = await body(req)
+        const clip = (s, n) => String(s ?? '').replace(/[\r\n\0]/g, ' ').trim().slice(0, n)
+        const next = { username: clip(b.username, 40), fullName: clip(b.fullName, 80), assistantName: clip(b.assistantName, 30) || 'MERV', city: clip(b.city, 80) }
+        writeFileSync(profileFile, JSON.stringify(next, null, 2), { mode: 0o600 })
+        return json(200, next)
+      }
+
+      /* ---------- the web */
+      if (p === '/os/weather') {
+        const lat = q.has('lat') ? Number(q.get('lat')) : null
+        const lon = q.has('lon') ? Number(q.get('lon')) : null
+        return json(200, await weather((q.get('q') ?? profile().city ?? '').trim(), Number.isFinite(lat) ? lat : null, Number.isFinite(lon) ? lon : null))
+      }
+      if (p === '/os/search') {
+        const s = (q.get('q') ?? '').trim().slice(0, 300)
+        if (!s) return json(400, { error: 'Search for what?' })
+        return json(200, { q: s, ...(await search(s)) })
+      }
+      if (p === '/os/videos') {
+        const s = (q.get('q') ?? '').trim().slice(0, 200)
+        if (!s) return json(400, { error: 'Search for what?' })
+        return json(200, { q: s, ...(await videos(s)) })
+      }
+      if (p === '/os/geo') {
+        const s = (q.get('q') ?? '').trim().slice(0, 200)
+        if (!s) return json(400, { error: 'Search for where?' })
+        const r = await fetchText(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q=${encodeURIComponent(s)}`, { timeoutMs: 10_000, maxBytes: 1024 * 1024, accept: 'application/json' })
+        const hits = JSON.parse(r.text)
+        return json(200, { results: hits.map((h) => ({ name: h.display_name, lat: Number(h.lat), lon: Number(h.lon), type: h.type, bbox: h.boundingbox?.map(Number) ?? null })) })
+      }
+      {
+        const t = /^\/os\/tile\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(p)
+        if (t) {
+          const [z, x, y] = t.slice(1).map(Number)
+          if (z > 19 || x >= 2 ** z || y >= 2 ** z) return json(400, { error: 'bad tile' })
+          const file = join(tileDir, String(z), String(x), `${y}.png`)
+          let png = null
+          try {
+            const s = await stat(file)
+            if (Date.now() - s.mtimeMs < 14 * 86400_000) png = await readFile(file)
+          } catch {}
+          if (!png) {
+            const r = await fetchBytes(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`, { headers: { 'user-agent': TILE_UA } })
+            png = r.body
+            await mkdir(dirname(file), { recursive: true })
+            await writeFile(file, png)
+          }
+          res.writeHead(200, { ...cors, 'content-type': 'image/png', 'cache-control': 'max-age=86400', 'x-content-type-options': 'nosniff' })
+          res.end(png)
+          return true
+        }
+      }
+
+      /* ---------- backup */
+      if (p === '/os/sync') {
+        if (req.method === 'GET') return json(200, syncState())
+        const r = await sync()
+        return json(r.error ? 400 : 200, { ...syncState(), ...r })
+      }
+
+      /* ---------- the user's computers */
+      if (p === '/os/device') {
+        if (req.method === 'GET') return json(200, { devices: devices.list().map((d) => ({ name: d.name, platform: d.platform })) })
+        const b = await body(req)
+        const op = String(b.op ?? '')
+        if (op !== 'media' && op !== 'power' && op !== 'open_app') return json(400, { error: 'unknown op' })
+        if (op === 'open_app' && !/^spotify$/i.test(String(b.args?.name ?? ''))) return json(400, { error: 'Only Spotify, from here.' })
+        const d = devices.pick(String(b.device ?? ''), null)
+        if (!d) return json(404, { error: 'No computer is connected. The MERV desktop app has to be open on it, with "Let MERV open and close apps here" on.' })
+        const r = await d.ask('device-op', { op, args: b.args ?? {} }, 15_000)
+        return json(r?.error ? 400 : 200, { device: d.name, ...(r ?? {}) })
+      }
+
+      /* ---------- MERV, in text */
+      if (p === '/os/ask' && req.method === 'POST') {
+        if (!ask) return json(503, { error: 'Not available.' })
+        const b = await body(req, 48 * 1024)
+        const question = String(b.q ?? '').trim()
+        if (!question) return json(400, { error: 'Ask what?' })
+        const mode = ['code', 'mail', 'comms', 'analyze', 'page', 'general'].includes(b.mode) ? b.mode : 'general'
+        return json(200, { text: await ask(question.slice(0, 40_000), { mode }) })
+      }
+      return json(404, { error: 'not found' })
+    } catch (err) {
+      const status = err?.status ?? (err?.code === 'ENOENT' ? 404 : err?.code === 'EEXIST' ? 409 : 400)
+      return json(status, { error: status === 404 && err?.code === 'ENOENT' ? 'Not found.' : scrubUrl(String(err?.message ?? err)) })
+    }
+  }
+}
+
+/** WMO weather codes, as Open-Meteo reports them. */
+const WMO = {
+  0: 'clear sky', 1: 'mainly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'icy fog',
+  51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 56: 'freezing drizzle', 57: 'freezing drizzle',
+  61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'freezing rain',
+  71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains', 80: 'showers', 81: 'showers', 82: 'violent showers',
+  85: 'snow showers', 86: 'snow showers', 95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with hail',
+}
