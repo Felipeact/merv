@@ -516,7 +516,8 @@ computer the user is at (or one they name), even though you run elsewhere:
   why in one sentence.
 - "Send me a screenshot", "show me the office camera": screenshot_computer,
   view_computer_camera. The picture appears on their screen; say in a sentence
-  what is in it. "Lock the PC": lock_computer. Shut down, restart or sleep:
+  what is in it. "Show what PC X is doing", "watch the office PC":
+  live_view_computer (stop_live_view to end it). "List my PCs": list_computers. "Lock the PC": lock_computer. Shut down, restart or sleep:
   computer_power, and say so before you do it.
 
 `
@@ -1703,6 +1704,8 @@ wss.on('connection', (socket, req) => {
   let asks = 0
   /** This socket's computer, once its desktop app has said hello. */
   let deviceId = null
+  /** This conversation's device tools, to stop a live view when it closes. */
+  let devicesHere = null
 
   const ask = (kind, args, timeoutMs = 20_000) =>
     new Promise((resolve, reject) => {
@@ -1846,12 +1849,12 @@ wss.on('connection', (socket, req) => {
         ...(DISABLED.has('devices')
           ? {}
           : {
-              merv_devices: devicesServer(DEVICES, {
+              merv_devices: (devicesHere = devicesServer(DEVICES, {
                 hereId: () => deviceId,
                 allowWrites: ALLOW_WRITES,
                 show: (blade) => send({ type: 'blade', blade }),
                 from: isPhone ? 'your phone' : 'MERV',
-              }),
+              })),
             }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
@@ -2112,6 +2115,7 @@ wss.on('connection', (socket, req) => {
   })
 
   socket.on('close', () => {
+    devicesHere?.stopLive?.()
     if (deviceId) DEVICES.gone(deviceId)
     noteSession(-1)
     console.log('[merv] client disconnected')

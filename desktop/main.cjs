@@ -189,6 +189,7 @@ const device = makeDevice(
   {
     point: (at, label) => (overlay ??= makeOverlay()).point(at, label),
     startButton: () => (overlay ??= makeOverlay()).startButton(),
+    corner: () => (overlay ??= makeOverlay()).corner(),
   },
   captureScreen,
 )

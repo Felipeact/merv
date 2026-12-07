@@ -405,9 +405,12 @@ function makeDevice(shell, overlay = null, capture = null) {
    * What is on the screen. Never silent: whoever is at the computer sees MERV
    * say he took it, the same as the camera's light.
    */
-  async function screenshot({ from }) {
+  async function screenshot({ from, live }) {
     if (!capture) return { error: 'This MERV app cannot take screenshots. Update it.' }
-    show(null, `Screenshot taken${from ? ` for ${from}` : ''}`)
+    // A live view says so on every frame, in a corner, so it stays up for as
+    // long as the watching does and covers nothing being watched.
+    if (live) show(overlay?.corner?.() ?? null, `Live view${from ? ` for ${from}` : ''}`)
+    else show(null, `Screenshot taken${from ? ` for ${from}` : ''}`)
     const shot = await capture()
     return { text: 'Screenshot of the screen.', data: shot.data, mimeType: shot.mimeType }
   }

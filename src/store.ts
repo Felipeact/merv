@@ -68,6 +68,9 @@ export type Blade = {
   mode?: 'reader' | 'live'
   size: 'compact' | 'tall' | 'wide' | 'full'
   hold: 'turn' | 'sticky'
+  /** A live view (a computer's screen, refreshed): later frames replace this
+   *  one in place instead of bringing it to the front again each time. */
+  live?: boolean
 }
 
 export type Turn = {
@@ -361,6 +364,12 @@ export const useStore = create<State>((set) => ({
    */
   pushBlade: (blade) =>
     set((s) => {
+      // The next frame of a live view: swap the picture where it is. Pulling
+      // it to the front every second would take the screen off whatever the
+      // user had opened since.
+      if (blade.live && s.blades.some((b) => b.id === blade.id)) {
+        return { blades: s.blades.map((b) => (b.id === blade.id ? blade : b)) }
+      }
       const next = [...s.blades.filter((b) => b.id !== blade.id), blade].slice(-6)
       // A new blade comes to the front. Leaving the old focus in place would
       // open something the user asked for and then hide it behind what they

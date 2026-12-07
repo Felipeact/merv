@@ -100,7 +100,14 @@ function makeOverlay() {
     return { x: centred ? d.bounds.x + d.bounds.width / 2 - 200 : d.bounds.x + 24, y: taskbarBottom }
   }
 
-  return { point, startButton }
+  /** The top-right corner of the screen the mouse is on: for a notice that
+   *  stays up (a live view) without covering what is being looked at. */
+  function corner() {
+    const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    return { x: d.bounds.x + d.bounds.width - 300, y: d.bounds.y + 24 }
+  }
+
+  return { point, startButton, corner }
 }
 
 module.exports = { makeOverlay }

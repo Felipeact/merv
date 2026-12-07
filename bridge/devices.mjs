@@ -74,6 +74,10 @@ export function makeDevices() {
 const platformWords = (p) =>
   p === 'win32' ? ['windows', 'pc', 'windows pc'] : p === 'darwin' ? ['mac', 'macbook', 'imac'] : p === 'linux' ? ['linux'] : []
 
+/** A new picture this often, for at most this long. */
+const LIVE_EVERY_MS = 1500
+const LIVE_MAX_MS = 10 * 60_000
+
 const PLATFORM_NAME = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' }
 
 const ok = (text) => ({ content: [{ type: 'text', text }] })
@@ -137,10 +141,64 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     }
   }
 
+  /**
+   * The live view: one per conversation. A screenshot every LIVE_EVERY_MS,
+   * each replacing the last in the same window, for at most LIVE_MAX_MS. Not
+   * video: a picture a second or two old, which is what this link can carry
+   * reliably. The computer being watched says so for as long as it lasts
+   * (its pointer reads "Live view for …" on every frame).
+   */
+  let live = null
+  function stopLive(why = '') {
+    if (!live) return
+    clearTimeout(live.timer)
+    const { blade, name } = live
+    live = null
+    if (why && show) show({ ...blade, title: `${name} · live view ended (${why})` })
+  }
+
+  async function startLive(wanted, minutes) {
+    if (!show) return refuse('A live view needs a screen to show it on: ask from the MERV app or the phone page.')
+    const d = devices.pick(wanted, hereId())
+    if (!d) return refuse(wanted ? `No connected computer called "${wanted}". ${names(devices)}` : 'No computer is connected.')
+    stopLive()
+    const until = Date.now() + Math.min(LIVE_MAX_MS, Math.max(1, Number(minutes) || 2) * 60_000)
+    const blade = { id: `live-${d.id}`, title: `${d.name} · live`, kind: 'image', size: 'wide', hold: 'sticky', live: true }
+    const me = { timer: 0, blade, name: d.name }
+    live = me
+    let misses = 0
+    const frame = async () => {
+      if (live !== me) return
+      if (Date.now() > until) return stopLive('time is up')
+      try {
+        const r = await d.ask('device-op', { op: 'screenshot', args: { from, live: true } }, 10_000)
+        if (live !== me) return
+        if (r?.error) return stopLive(r.error)
+        if (r?.data) {
+          misses = 0
+          const mimeType = /^image\/(jpeg|png|webp)$/.test(r.mimeType) ? r.mimeType : 'image/jpeg'
+          show({ ...blade, url: `data:${mimeType};base64,${r.data}` })
+        }
+      } catch {
+        // The computer went away (closed, asleep, offline): give up after a few.
+        if (++misses >= 3) return stopLive('the computer stopped answering')
+      }
+      if (live === me) me.timer = setTimeout(frame, LIVE_EVERY_MS)
+    }
+    await frame()
+    if (live !== me) return refuse(`The live view of ${d.name} could not start.`)
+    const mins = Math.round((until - Date.now()) / 60_000)
+    return ok(
+      `Live view of ${d.name} is open on the user's screen, refreshing every couple of seconds for ` +
+        `${mins} minute${mins === 1 ? '' : 's'}. ${d.name} shows that it is being viewed. Stop it with stop_live_view.`,
+    )
+  }
+
   const tools = [
     tool(
       'list_computers',
-      'The computers MERV can open apps on right now: each MERV desktop app that is open and connected.',
+      'The computers MERV can reach right now ("list my PCs", "which computers are online"): each MERV ' +
+        'desktop app that is open and connected, at home or anywhere on the user\'s Tailscale network.',
       {},
       async () => {
         const list = devices.list()
@@ -213,6 +271,28 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
       async (args) => on(args.computer, 'camera', { from, seconds: args.seconds ?? 0 }),
     ),
     tool(
+      'live_view_computer',
+      'Watch one of the user\'s computers live ("show what PC X is doing", "let me watch the office PC"): a ' +
+        'window on the user\'s screen whose picture of that computer\'s screen refreshes every couple of ' +
+        'seconds, for a few minutes. Not video, a near-live picture. The watched computer shows that it is ' +
+        'being viewed the whole time.',
+      {
+        computer,
+        minutes: z.union([z.number(), z.null()]).optional().catch(undefined).describe('How long, 1-10 minutes (default 2).'),
+      },
+      async (args) => startLive(args.computer, args.minutes),
+    ),
+    tool(
+      'stop_live_view',
+      'Stop the live view of a computer.',
+      {},
+      async () => {
+        if (!live) return ok('No live view is running.')
+        stopLive('stopped')
+        return ok('Live view stopped.')
+      },
+    ),
+    tool(
       'lock_computer',
       'Lock one of the user\'s computers (the sign-in screen comes up).',
       { computer },
@@ -241,7 +321,7 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     )
   }
 
-  return createSdkMcpServer({
+  const server = createSdkMcpServer({
     name: 'merv_devices',
     version: '1.0.0',
     instructions:
@@ -251,6 +331,9 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     alwaysLoad: true,
     tools,
   })
+  /** For the bridge, when the screen this conversation is on goes away. */
+  server.stopLive = () => stopLive()
+  return server
 }
 
 function names(devices) {

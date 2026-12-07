@@ -43,3 +43,43 @@ test('opening apps is allowed without actions; closing is built only with them',
   assert.equal(decideTool('mcp__merv_devices__open_app', false), true)
   assert.equal(decideTool('mcp__merv_devices__open_url', false), true)
 })
+
+test('a live view refreshes one window in place, and stops', async () => {
+  const { devicesServer } = await import('../bridge/devices.mjs')
+  const devices = makeDevices()
+  let n = 0
+  devices.add({ name: 'OFFICE-PC', platform: 'win32', ask: async () => ({ data: `frame${++n}`, mimeType: 'image/jpeg' }) })
+  const shown = []
+  const srv = devicesServer(devices, { show: (b) => shown.push(b), from: 'your phone' })
+  const tools = srv.instance._registeredTools
+  const run = (name, args = {}) => (tools[name].handler ?? tools[name].callback)(args, {})
+
+  const started = await run('live_view_computer', { computer: 'office' })
+  assert.match(started.content[0].text, /Live view of OFFICE-PC is open/)
+  assert.equal(shown.length, 1)
+  assert.equal(shown[0].live, true)
+  await new Promise((r) => setTimeout(r, 1700))
+  assert.ok(shown.length >= 2, 'a second frame arrived')
+  assert.ok(shown.every((b) => b.id === shown[0].id), 'every frame is the same window')
+  assert.notEqual(shown[0].url, shown[1].url)
+
+  const stopped = await run('stop_live_view')
+  assert.equal(stopped.content[0].text, 'Live view stopped.')
+  assert.match(shown.at(-1).title, /live view ended/)
+  const count = shown.length
+  await new Promise((r) => setTimeout(r, 1700))
+  assert.equal(shown.length, count, 'no frames after stopping')
+})
+
+test('a live view ends by itself when the computer stops answering', async () => {
+  const { devicesServer } = await import('../bridge/devices.mjs')
+  const devices = makeDevices()
+  let calls = 0
+  devices.add({ name: 'PC', platform: 'win32', ask: async () => { if (++calls > 1) throw new Error('gone'); return { data: 'x' } } })
+  const shown = []
+  const srv = devicesServer(devices, { show: (b) => shown.push(b) })
+  const t = srv.instance._registeredTools.live_view_computer
+  await (t.handler ?? t.callback)({}, {})
+  await new Promise((r) => setTimeout(r, 1500 * 3 + 600))
+  assert.match(shown.at(-1).title, /stopped answering/)
+})
