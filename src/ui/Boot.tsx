@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useStore } from '../store'
 import { QUICK_BOOT } from '../config'
+import type { Check } from '../lib/bridge'
 
 /**
  * The start-up sequence.
@@ -24,19 +25,35 @@ import { QUICK_BOOT } from '../config'
  *  overlay dissolves; App owns the actual hand-off, this is only for pacing. */
 const T = { rings: 2600, suit: 5200, reactor: 7200 }
 
+/** Shown only when there is no bridge to check (the browser-direct path). */
 const LOG = [
-  'MOUNT F:/BACKUP/GHOST (HIDDEN)',
   'EXTEND SYSTEM MEMORY .......... OK',
-  'TELEMETRY / COMP CLIMATION',
-  'REMOVE SYSTEM CONFIGURATION',
   'CHECKSUM ...................... OK',
   'RUN SYSTEM TOOL',
 ]
+
+/** What each check state reads as at the end of its dotted line. */
+const MARK: Record<Check['state'], string> = {
+  pending: '…',
+  ok: 'OK',
+  warn: 'SIGN IN',
+  fail: 'FAIL',
+  off: 'OFF',
+  standby: 'STANDBY',
+}
+
+/** "GMAIL ............ OK · 24 tools", padded to one column. */
+function checkLine(c: Check) {
+  const name = c.name.toUpperCase().slice(0, 22)
+  return `${name} ${'.'.repeat(Math.max(3, 26 - name.length))} ${MARK[c.state]}`
+}
 
 type Stage = 'bar' | 'rings' | 'suit' | 'reactor'
 
 export function Boot() {
   const phase = useStore((s) => s.phase)
+  const checks = useStore((s) => s.checks)
+  const checksDone = useStore((s) => s.checksDone)
   const reduced = useReducedMotion()
   const [t, setT] = useState(0)
 
@@ -66,8 +83,16 @@ export function Boot() {
   const stage: Stage =
     t >= T.reactor ? 'reactor' : t >= T.suit ? 'suit' : t >= T.rings ? 'rings' : 'bar'
 
+  // Real checks when the bridge is reporting them; the bar fills as they
+  // settle rather than on a timer, so it means something.
+  const real = checks.length > 0
   const logShown = Math.min(LOG.length, Math.floor((t / T.rings) * (LOG.length + 1)))
-  const barPct = Math.min(1, t / (T.rings - 300))
+  const settled = checks.filter((c) => c.state !== 'pending').length
+  const barPct = real
+    ? checksDone
+      ? 1
+      : Math.min(0.95, settled / Math.max(1, checks.length))
+    : Math.min(1, t / (T.rings - 300))
 
   return (
     <AnimatePresence>
@@ -78,10 +103,11 @@ export function Boot() {
         transition={{ duration: 0.8 }}
       >
         {/* ---- beat 1: the status bar, dimming once its work is done ---- */}
-        <div className={`boot-bar ${stage !== 'bar' ? 'boot-bar-dim' : ''}`}>
-          <div className="boot-bar-frame">
+        <div className="boot-bar">
+          <div className={`boot-bar-frame ${stage !== 'bar' && (!real || checksDone) ? 'boot-bar-dim' : ''}`}>
             <span className="boot-bar-title">
-              INITIATING SYSTEM 1<span className="boot-dots">…</span>
+              {real ? (checksDone ? 'SYSTEMS ONLINE' : 'TESTING CONNECTIONS') : 'INITIATING SYSTEM 1'}
+              {!(real && checksDone) && <span className="boot-dots">…</span>}
               <span className="boot-cursor" />
             </span>
             <div className="boot-seg">
@@ -95,11 +121,18 @@ export function Boot() {
             </div>
           </div>
           <div className="boot-log">
-            {LOG.slice(0, logShown).map((l) => (
-              <div key={l} className="boot-log-line">
-                {l}
-              </div>
-            ))}
+            {real
+              ? checks.map((c) => (
+                  <div key={c.id} className="boot-log-line boot-check" data-state={c.state}>
+                    {checkLine(c)}
+                    {c.detail && <span className="boot-check-detail"> · {c.detail}</span>}
+                  </div>
+                ))
+              : LOG.slice(0, logShown).map((l) => (
+                  <div key={l} className="boot-log-line">
+                    {l}
+                  </div>
+                ))}
           </div>
         </div>
 

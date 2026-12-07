@@ -101,11 +101,49 @@ the time they hear you it will be running.
 `
 
 /**
+ * What MERV is being heard through, from the Shortcut's `?from=`: the Apple
+ * Watch, earbuds (AirPods, with the phone in a pocket), or the phone itself.
+ */
+export function wearFrom(value) {
+  const v = String(value ?? '').toLowerCase()
+  if (v === 'watch') return 'watch'
+  if (['ears', 'airpods', 'earbuds', 'headphones'].includes(v)) return 'ears'
+  return 'phone'
+}
+
+/** Appended to the headless prompt for a wearable. */
+export const PROMPT_WEAR = {
+  watch: `They are talking to you through their Apple Watch, whose small speaker
+reads your answer out and shows it on a tiny screen. One or two short
+sentences: the answer first, nothing else. No lists, no numbers with many
+digits read aloud unless asked.
+`,
+  ears: `They are talking to you hands-free, usually through their earbuds with
+the phone in a pocket. Short, natural spoken answers. If you need something
+from them to go on, end with a short question: the conversation stays open
+for their reply. When it is finished, do not ask anything.
+`,
+  phone: '',
+}
+
+/** "Thanks", "that's all", "stop": the end of a conversation, answered at once. */
+export function isGoodbye(question) {
+  const q = String(question ?? '').toLowerCase().replace(/[^\p{L}\s']/gu, ' ').replace(/\s+/g, ' ').trim()
+  if (!q || q.split(' ').length > 5) return false
+  return /^(ok(ay)? )?(thanks?( you)?|thank you( merv)?|that'?s (all|it)|nothing( else)?|no(pe)?( thanks?)?|stop|bye|goodbye|cancel|never ?mind|obrigad[oa]|tchau|valeu|para|nada)( merv)?$/.test(q)
+}
+
+/** Whether MERV's answer waits for a reply: it ends in a question. */
+export function wantsReply(say) {
+  return /\?["'”’)\s]*$/.test(String(say ?? '').trim())
+}
+
+/**
  * The JSON a Shortcut gets back. Every key is always present, as a string, so
  * "If shortcut has any value" in the Shortcut is a plain test, and `url` lets
  * a Shortcut that cannot take a name from a variable use Open URLs instead.
  */
-export function askReply({ say = '', shortcut = '', input = '' } = {}) {
+export function askReply({ say = '', shortcut = '', input = '', more = false } = {}) {
   let url = ''
   if (shortcut) {
     const q = new URLSearchParams({ name: shortcut })
@@ -115,5 +153,7 @@ export function askReply({ say = '', shortcut = '', input = '' } = {}) {
     }
     url = `shortcuts://run-shortcut?${q.toString().replace(/\+/g, '%20')}`
   }
-  return { say: say || 'Done.', shortcut, input, url }
+  // "yes" when MERV asked something back and the Shortcut should listen again
+  // (Hello Merv's loop for AirPods); a string, like every key, for If.
+  return { say: say || 'Done.', shortcut, input, url, more: more && !shortcut ? 'yes' : 'no' }
 }

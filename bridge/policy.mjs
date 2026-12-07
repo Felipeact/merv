@@ -164,6 +164,11 @@ export function decideTool(name, allowWrites = false) {
     // indicator the user can see for as long as it is live.
     if (server === 'merv_eyes') return true
 
+    // Apps and pages on the user's own computers. Opening one is what the
+    // user asked for out loud, and the desktop app can switch it off; the one
+    // tool that ends something, close_app, is only built with writes on.
+    if (server === 'merv_devices') return true
+
     // Apple Shortcuts on the phone. Running one can send a message or place a
     // call, so it is an action like any other: allowed with writes, not before.
     // (The bridge also only builds the server when writes are on.)

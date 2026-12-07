@@ -79,6 +79,27 @@ const SILENCE_MS = 650
 /** Nobody speaks one segment for this long; cut it and transcribe what we have. */
 const MAX_MS = 20000
 
+/**
+ * The end of a sentence, judged against the room as it is now.
+ *
+ * The floor above only moves between segments, and slowly, so a fan or a PC
+ * hum that sits just over the release level meant a segment never saw silence:
+ * every clip ran the full MAX_MS, and MERV "kept listening" for twenty seconds
+ * before hearing anything. Two things the segment can see for itself fix that:
+ *
+ *   - the quietest the room has been in the last couple of seconds (the gaps
+ *     between words fall to it), and anything not clearly above it is quiet;
+ *   - the loudest the speaker has been, and anything far below that is quiet.
+ */
+const QUIET_OVER_ROOM = 1.6
+const QUIET_UNDER_PEAK = 0.14
+/** Blocks of this long each keep their quietest moment; the room level is
+ *  the quietest of the last ROOM_BLOCKS of them. */
+const ROOM_BLOCK_MS = 400
+const ROOM_BLOCKS = 6
+/** A segment whose loudest moment is under this times the room was noise. */
+const NOISE_PEAK_OVER_ROOM = 1.8
+
 /** The floor adapts slowly upward (a fan spinning up) and quickly downward (a
  *  door closing), so it settles to genuine ambient noise without chasing speech. */
 const FLOOR_UP = 0.0008
@@ -143,6 +164,15 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   let speechStartedAt = 0
   let lastLoud = 0
   let raf = 0
+  // The room right now (see QUIET_OVER_ROOM) and the segment's loudest moment.
+  const roomBlocks: number[] = []
+  let blockMin = Infinity
+  let blockAt = 0
+  let peak = 0
+  // The room as it was when this segment began. Judging "was that only
+  // noise?" against the room *during* the segment was wrong: a long unbroken
+  // sentence becomes its own room, and the sentence was thrown away as noise.
+  let roomAtStart = 0
 
   const rms = (): number => {
     analyser.getFloatTimeDomainData(buf)
@@ -202,7 +232,6 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
 
   const tick = () => {
     if (stopped) return
-    raf = requestAnimationFrame(tick)
 
     const energy = rms()
     smoothEnergy += (energy - smoothEnergy) * 0.5
@@ -216,8 +245,17 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     }
 
     threshold = floor * TRIGGER_OVER_FLOOR * (guard ? GUARD_BOOST : 1)
-    const release = threshold * RELEASE_RATIO
     const now = performance.now()
+
+    blockMin = Math.min(blockMin, smoothEnergy)
+    if (now - blockAt >= ROOM_BLOCK_MS) {
+      roomBlocks.push(blockMin)
+      if (roomBlocks.length > ROOM_BLOCKS) roomBlocks.shift()
+      blockMin = Infinity
+      blockAt = now
+    }
+    const room = roomBlocks.length ? Math.min(...roomBlocks) : 0
+    const release = Math.max(threshold * RELEASE_RATIO, room * QUIET_OVER_ROOM, peak * QUIET_UNDER_PEAK)
 
     if (!speaking) {
       if (smoothEnergy > threshold) {
@@ -232,6 +270,8 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
           speaking = true
           speechStartedAt = armedAt
           lastLoud = now
+          peak = smoothEnergy
+          roomAtStart = roomBlocks.length ? Math.min(...roomBlocks) : 0
           h.onStart()
         }
       } else if (armedAt !== 0) {
@@ -240,22 +280,42 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
         discardRecorder()
       }
     } else {
+      peak = Math.max(peak, smoothEnergy)
       if (smoothEnergy > release) lastLoud = now
       const quietFor = now - lastLoud
       const runFor = now - speechStartedAt
       if (quietFor >= SILENCE_MS || runFor >= MAX_MS) {
+        // A segment that never found its end was the room, not a person:
+        // lift the floor to where the room actually is, so the next one
+        // does not start on the same noise.
+        if (runFor >= MAX_MS && room > floor) floor = room
+        // Never clearly louder than the room: a fan spinning up, not a voice.
+        // Learn the new room level and throw the clip away rather than make
+        // the recogniser listen to it.
+        const noise = roomAtStart > 0 && peak < roomAtStart * NOISE_PEAK_OVER_ROOM
         armedAt = 0
-        endSegment()
+        peak = 0
+        if (noise) {
+          floor = Math.max(floor, roomAtStart)
+          speaking = false
+          speechStartedAt = 0
+          discardRecorder()
+        } else {
+          endSegment()
+        }
       }
     }
   }
 
+  // A timer, not requestAnimationFrame: rAF stops altogether while the window
+  // is hidden or behind another, and the microphone has to keep listening then.
+  raf = window.setInterval(tick, 20)
   tick()
 
   return {
     stop: () => {
       stopped = true
-      cancelAnimationFrame(raf)
+      clearInterval(raf)
       discardRecorder()
       try {
         source.disconnect()

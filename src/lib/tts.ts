@@ -111,17 +111,46 @@ export function speakingSince(): number {
   return speaking ? speakingAt : 0
 }
 
+/**
+ * Every sentence he has spoken lately, and when.
+ *
+ * The echo check used to ask "what is he saying right now" at the moment the
+ * transcript came back. With Whisper running on this machine that is often
+ * seconds after the clip was recorded, by which time the sentence the
+ * microphone actually caught had dropped out of the tail, and his own words
+ * came back as the user's: "Navigating.", "Still nothing from the extension,
+ * Commander." Asking what he was saying *while the clip was recorded* does not
+ * depend on how slow the transcriber is.
+ */
+type Said = { text: string; from: number; to: number }
+const history: Said[] = []
+const HISTORY_MS = 60_000
+
 function setSpeaking(text: string) {
+  const now = Date.now()
+  const last = history[history.length - 1]
+  if (last && last.to === Infinity) last.to = now
+  while (history.length && history[0].to !== Infinity && now - history[0].to > HISTORY_MS) history.shift()
   if (text) {
     speaking = text
-    speakingAt = Date.now()
+    speakingAt = now
+    history.push({ text, from: now, to: Infinity })
     return
   }
   if (speaking) {
     recent = speaking
-    recentUntil = Date.now() + ECHO_TAIL_MS
+    recentUntil = now + ECHO_TAIL_MS
   }
   speaking = ''
+}
+
+/** What he said while the microphone was recording between `from` and `to`
+ *  (wall-clock ms), allowing for the echo arriving late. */
+export function spokenBetween(from: number, to: number): string {
+  return history
+    .filter((s) => s.from <= to && s.to + ECHO_TAIL_MS >= from)
+    .map((s) => s.text)
+    .join(' ')
 }
 
 /**

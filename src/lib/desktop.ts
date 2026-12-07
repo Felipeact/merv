@@ -10,12 +10,25 @@ type Desktop = {
   onUpdateOffer(fn: (offer: UpdateOffer) => void): void
   /** MERV has asked about this version; the app won't offer it again today. */
   updateOffered(version: string): void
+  /** Install the offered update, as a terminal for MERV Core (see TERMINAL). */
+  installUpdate(): Promise<{ ok: boolean; version?: string; error?: string; already?: boolean }>
   /** The window was shown (true) or hidden/minimised (false). */
   onWindowShown(fn: (shown: boolean) => void): void
+  /** This computer, for the brain to act on (desktop/device.cjs). Null when
+   *  app control is off. Missing on apps older than 0.1.23. */
+  deviceInfo?(): Promise<{ name: string; platform: string } | null>
+  deviceOp?(op: string, args: Record<string, unknown>): Promise<{ text?: string; error?: string; data?: string; mimeType?: string }>
 }
 
 export const desktop: Desktop | null =
   (globalThis as { mervDesktop?: Desktop }).mervDesktop ?? null
+
+/**
+ * The desktop app as a terminal for MERV Core: its page comes from the Core
+ * over Tailscale (https), not from its own loopback server (http). The brain
+ * is on the Core then, so it can't install this app's updates; the page does.
+ */
+export const TERMINAL = desktop !== null && typeof location !== 'undefined' && location.protocol === 'https:'
 
 /**
  * Whether the desktop app's window is showing, for anything that only matters

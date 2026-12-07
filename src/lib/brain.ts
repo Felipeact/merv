@@ -44,6 +44,12 @@ export function watchServers(fn: (servers: string[]) => void): void {
   if (usingBridge) bridge.watchServers(fn)
 }
 
+/** The start-up checks the boot sequence shows. Bridge only: the direct path
+ *  has no connectors to check. */
+export function watchChecks(fn: (items: bridge.Check[], done: boolean) => void): void {
+  if (usingBridge) bridge.watchChecks(fn)
+}
+
 /** HUD panels are pushed mid-turn by the `display` tool, not returned by ask(). */
 export function watchPanels(fn: (panel: Panel) => void): void {
   if (usingBridge) bridge.watchPanels(fn)

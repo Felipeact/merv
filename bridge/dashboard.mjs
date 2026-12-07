@@ -2,7 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { connect } from 'node:net'
 import { cpus, freemem, homedir, hostname, loadavg, platform, totalmem, uptime } from 'node:os'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readdir, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -344,6 +344,101 @@ async function providers(mcpServers = {}) {
   ]
   providersCache = { at: Date.now(), list }
   return list
+}
+
+// ---------------------------------------------------------------------------
+// Bringing another MERV's data in (MERV Core, from a PC that ran its own)
+// ---------------------------------------------------------------------------
+
+const isoOr = (v, fallback) => (v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : fallback)
+const idOf = (x) => (typeof x?.id === 'string' && x.id.trim() ? clip(x.id, 80) : null)
+
+/** Each kind of item, rebuilt field by field: nothing unknown comes in. */
+const CLEAN = {
+  tasks(x) {
+    const title = clip(x.title, 200)
+    if (!title) return null
+    return {
+      id: idOf(x),
+      title,
+      due: isoOr(x.due, null),
+      priority: ['low', 'normal', 'high'].includes(x.priority) ? x.priority : 'normal',
+      done: x.done === true,
+      createdAt: isoOr(x.createdAt, new Date().toISOString()),
+      ...(x.done === true && x.doneAt ? { doneAt: isoOr(x.doneAt, undefined) } : {}),
+    }
+  },
+  schedule(x) {
+    const title = clip(x.title, 200)
+    const start = isoOr(x.start, null)
+    if (!title || !start) return null
+    return { id: idOf(x), title, start, end: isoOr(x.end, start), notes: clip(x.notes, 1000) }
+  },
+  memory(x) {
+    const text = clip(x.text, 2000)
+    if (!text) return null
+    const tags = Array.isArray(x.tags) ? x.tags.map((t) => clip(t, 40)).filter(Boolean).slice(0, 8) : []
+    return { id: idOf(x), text, tags, at: isoOr(x.at, new Date().toISOString()) }
+  },
+  workflows(x) {
+    const name = clip(x.name, 80)
+    const prompt = clip(x.prompt, 4000)
+    if (!name || !prompt) return null
+    return { id: idOf(x), name, prompt }
+  },
+}
+const STORES = { tasks, schedule, memory, workflows }
+const IMPORT_MAX = 5000
+
+/**
+ * Add another MERV's tasks, schedule, memory and workflows to these. Only
+ * adds: an item already here (the same id, or for memory the same words) is
+ * left as it is, and nothing is removed. The files as they were are copied to
+ * MERV_HOME/backups first.
+ * @param {Record<string, unknown>} data  { tasks?: [], schedule?: [], memory?: [], workflows?: [] }
+ */
+export function importStores(data) {
+  const backup = join(MERV_HOME, 'backups', `before-import-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  mkdirSync(backup, { recursive: true })
+  for (const name of Object.keys(STORES)) {
+    const file = join(MERV_HOME, `${name}.json`)
+    if (existsSync(file)) copyFileSync(file, join(backup, `${name}.json`))
+  }
+  const result = {}
+  for (const [name, store] of Object.entries(STORES)) {
+    const incoming = Array.isArray(data?.[name]) ? data[name].slice(0, IMPORT_MAX) : []
+    const have = store.all()
+    const ids = new Set(have.map((x) => x.id))
+    const words = new Set(name === 'memory' ? have.map((m) => String(m.text).trim().toLowerCase()) : [])
+    const added = []
+    let skipped = 0
+    for (const raw of incoming) {
+      const item = raw && typeof raw === 'object' ? CLEAN[name](raw) : null
+      if (!item) {
+        skipped++
+        continue
+      }
+      if (!item.id) item.id = newId()
+      const key = name === 'memory' ? item.text.trim().toLowerCase() : null
+      if (ids.has(item.id) || (key !== null && words.has(key))) {
+        skipped++
+        continue
+      }
+      ids.add(item.id)
+      if (key !== null) words.add(key)
+      added.push(item)
+    }
+    if (added.length) {
+      let next = [...have, ...added]
+      if (name === 'memory') next.sort((a, b) => String(b.at).localeCompare(String(a.at)))
+      if (name === 'schedule') next.sort((a, b) => a.start.localeCompare(b.start))
+      store.save(next)
+    }
+    result[name] = { added: added.length, skipped }
+  }
+  const total = Object.values(result).reduce((n, r) => n + r.added, 0)
+  feed({ kind: 'info', title: `Brought in ${total} items from another MERV`, sub: `Backup in ${backup}`, source: 'System' })
+  return { ok: true, ...result, backup }
 }
 
 // ---------------------------------------------------------------------------

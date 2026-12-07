@@ -153,13 +153,13 @@ be signed in on this computer.
 | | |
 |---|---|
 | **Talk from anywhere** | **⌘⇧M** on a Mac, **Ctrl+Shift+M** on Windows and Linux. The window comes forward and MERV listens |
-| **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Start with this computer** · **Phone access** · Phone setup… · **Check for updates** · Open logs folder · Quit |
+| **Tray / menu-bar icon** | Open MERV · Talk · **Lock now** · Lock settings… · **Allow actions** (the `--writes` switch) · **Let MERV open and close apps here** · **Phone access** · Phone setup… · **Check for updates** · Open logs folder · Quit |
 | **Phone access (Tailscale)** | Serves MERV to your phone over Tailscale, the same as `npm run remote`, with no terminal. Remembered, so it comes back on at the next start. Needs the one-time Tailscale setup below |
 | **Phone and computer together** | Ask on the phone and the phone answers. The computer hears "Merv" too, but drops the question when the phone asks the same thing within a few seconds |
 | **Phone setup…** | Shows the addresses and the token for the phone, with buttons to copy each |
 | **Closing the window** | Hides it. MERV keeps listening in the tray; quit from the tray menu |
 | **Quick answers** | A faster model that thinks less (Sonnet, low effort). Snappier for everyday questions, less thorough for hard ones. Switching restarts the bridge, so MERV asks for the code again |
-| **Start with this computer** | Starts hidden at login, already listening for his name, without the boot show or music |
+| **Starts with the computer** | Always, in the installed app: hidden at login, already listening for his name, without the boot show or music. If a MERV Core is on your tailnet, the app uses it by itself |
 | **Lock Windows after it starts** | Windows only. For a PC that signs itself in after restarts (Sysinternals Autologon), so MERV is back for the phone with nobody at the keyboard: MERV locks Windows about 8 seconds after starting at sign-in, and keeps listening behind the lock screen |
 | **Staying awake** | While Phone access is on, MERV keeps the computer from going to sleep when idle. The screen still turns off; a laptop's lid still sleeps unless set to do nothing |
 
@@ -229,6 +229,15 @@ and all three can be changed later from **Lock settings…** in the tray.
 > Run either the desktop app or `npm start`/`npm run remote`, not both: they
 > share the bridge's port (8787), and the app says so if it's taken. To use MERV
 > from your phone with the app, switch on **Phone access** in its tray menu.
+
+## MERV Core: an always-on server
+
+To have one MERV that is always on, like a home server, with your phone and
+other devices as ways of talking to it, run **MERV Core** on a small mini PC.
+A single installer sets it up as a background service that starts at boot,
+restarts itself and updates every night. Your PC's desktop app can then become
+a terminal for it (tray → **Connect to MERV Core…**): the same MERV and memory
+as on your phone. See **[core/README.md](core/README.md)**.
 
 ## Use it from your phone, anywhere
 
@@ -530,11 +539,13 @@ chose.
 
 ## The boot sequence
 
-Power-up plays a four-beat start-up (`src/ui/Boot.tsx`): an
-"INITIATING SYSTEM" status bar with a segmented progress bar and boot log; then
-concentric reticle rings resolving into "M.E.R.V"; then a systems schematic;
-then the hexagonal core lighting up — with a start-up sound under it
-(`public/audio/boot-music.mp3`).
+Power-up plays a four-beat start-up (`src/ui/Boot.tsx`): a status bar whose
+log is the real start-up checks (Claude signed in, each connector's state);
+then concentric reticle rings resolving into "M.E.R.V"; then a systems
+schematic; then the hexagonal core lighting up. As the dashboard opens MERV
+says so in his own voice — "MERV online. All systems connected.", or which
+connector needs attention. Optional music under it goes in
+`public/audio/boot-music.mp3`.
 
 ---
 

@@ -20,18 +20,34 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
-import { ASK_MAX_BYTES, PROMPT_HEADLESS, PROMPT_HEADLESS_ACTIONS, askReply, forSpeech, makeMemory, questionFrom, tokenMatches } from './ask.mjs'
+import {
+  ASK_MAX_BYTES,
+  PROMPT_HEADLESS,
+  PROMPT_HEADLESS_ACTIONS,
+  PROMPT_WEAR,
+  askReply,
+  forSpeech,
+  isGoodbye,
+  makeMemory,
+  questionFrom,
+  tokenMatches,
+  wantsReply,
+  wearFrom,
+} from './ask.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
-import { dashServer, handleDash, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
+import { dashServer, handleDash, importStores, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
+import { runChecks } from './checks.mjs'
+import { devicesServer, makeDevices } from './devices.mjs'
+import { readTailnet } from './tailnet.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -171,7 +187,7 @@ const ALLOW_WRITES =
 
 /**
  * Built-in capabilities to leave out entirely: `browser` (the user's own
- * Chrome), `camera`, `interface` (the ui_* tools), `phone` (Apple Shortcuts). A capability left out is
+ * Chrome), `camera`, `interface` (the ui_* tools), `phone` (Apple Shortcuts), `devices` (apps on your computers). A capability left out is
  * not merely denied — its tools never reach the model, which also saves their
  * schemas on every turn (about 3,100, 1,400 and 4,800 input tokens
  * respectively). The display itself is always on; it is how MERV shows
@@ -261,6 +277,10 @@ function allowedServers(all, list) {
 }
 
 const MCP_SERVERS = allowedServers(configuredServers(), process.env.MERV_MCP_SERVERS)
+
+/** The computers MERV can open apps on: every desktop app connected to this
+ *  bridge, whichever conversation asks (bridge/devices.mjs). */
+const DEVICES = makeDevices()
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -487,13 +507,39 @@ const PROMPT_TOOLS = `Using tools:
 - If a tool fails or isn't connected, one plain sentence saying so.
 - If you don't know, say you don't know.`
 
+const PROMPT_DEVICES = `Their computers — the \`merv_devices\` tools open apps and web pages on the
+computer the user is at (or one they name), even though you run elsewhere:
+- "Open Chrome", "open Spotify", "start Word": open_app. "Put YouTube on",
+  "open gmail.com": open_url (browser "chrome" when they say Chrome or have
+  been using it). One page after another goes in the same tab; a new tab only
+  when they ask for one.
+- Say in a few words what you are opening; do not ask first. If it fails, say
+  why in one sentence.
+- "Send me a screenshot", "show me the office camera": screenshot_computer,
+  view_computer_camera. The picture appears on their screen; say in a sentence
+  what is in it. "Show what PC X is doing", "watch the office PC":
+  live_view_computer (stop_live_view to end it). "List my PCs": list_computers. "Lock the PC": lock_computer. Shut down, restart or sleep:
+  computer_power, and say so before you do it.
+- "List the devices on my network", "what's connected": list_computers shows
+  every device on their Tailscale network and marks which MERV can control.
+  You can only act on a computer running the MERV desktop app. If they ask to
+  control, screenshot or open apps on a device that has no MERV app (another
+  PC, a phone), say plainly that MERV has to be installed and open on it first
+  — you cannot reach into a device silently or in the background. Do not
+  pretend to control a device you cannot.
+
+`
+/** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
+const chromeHere = () => !DISABLED.has('browser') && !(process.env.MERV_CORE === '1' && process.env.MERV_CHROME !== '1')
+
 const SYSTEM_PROMPT = () => [
   PROMPT_CORE,
   `Right now it is ${new Date().toString()}.\n\n`,
   PROMPT_DASH,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
-  DISABLED.has('browser') ? '' : PROMPT_BROWSER,
+  chromeHere() ? PROMPT_BROWSER : '',
+  DISABLED.has('devices') ? '' : PROMPT_DEVICES,
   DISABLED.has('camera') ? '' : PROMPT_EYES,
   PROMPT_TOOLS,
 ].join('')
@@ -752,15 +798,23 @@ const http = await import('node:http')
 const LOCK_IDLE_MIN = Number(process.env.MERV_LOCK_IDLE_MIN) || 10
 // The desktop app's message channel, when it started us (desktop/main.cjs).
 const DESKTOP = desktopLink()
+/** Running as MERV Core (scripts/core.mjs), the always-on server. */
+const IS_CORE = process.env.MERV_CORE === '1'
 const lock = makeLock({ file: join(MERV_HOME, 'lock.json'), idleMs: LOCK_IDLE_MIN * 60_000 })
 
 /**
  * The phone, which the lock does not cover: a page from the tailnet address
  * (its https origin is named in MERV_ALLOWED_ORIGINS), or a request that came
  * through our own phone proxy, which marks what it forwards for the tailnet
- * name (desktop/main.cjs, vite.config.ts). Everything else is this computer.
+ * name (desktop/main.cjs, vite.config.ts). Everything else is this computer,
+ * and on MERV Core, a desktop app connected to it as a terminal.
  */
 function fromPhone(req) {
+  // On MERV Core every page arrives under the tailnet name, so the desktop app
+  // says it is a terminal (desktop/main.cjs adds this header to what its window
+  // sends to the Core): the lock covers it, as it covers the screen it sits
+  // in front of. Saying so only ever adds the lock, never lifts it.
+  if (IS_CORE && req.headers['x-merv-terminal'] === 'desktop') return false
   const origin = req.headers.origin
   if (origin && origin.startsWith('https://') && EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
   return req.headers['x-merv-remote'] === '1'
@@ -865,6 +919,28 @@ const handleRequest = async (req, res) => {
     return res.end(JSON.stringify({ locked: true }))
   }
 
+  // MERV Core taking in what a PC's own MERV knew (desktop/main.cjs, "Copy
+  // this PC's memory to the Core"). Only adds, after a backup; behind the
+  // lock like everything else here; and only from a page MERV trusts.
+  if (IS_CORE && req.method === 'POST' && req.url === '/import') {
+    const send = (code, body) => {
+      res.writeHead(code, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(body))
+    }
+    if (!req.headers.origin || !originAllowed(req.headers.origin)) return send(403, { error: 'Origin required' })
+    let body
+    try {
+      body = await readJson(req, 8 * 1024 * 1024)
+    } catch {
+      return send(400, { error: 'Bad request' })
+    }
+    try {
+      return send(200, importStores(body))
+    } catch (err) {
+      return send(500, { error: String(err?.message ?? err) })
+    }
+  }
+
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
   if (
     await handleDash(req, res, cors, {
@@ -905,9 +981,11 @@ const handleRequest = async (req, res) => {
     // Shortcut can hand straight to Speak Text, but which has nowhere to put
     // an action, so MERV is not offered one. Refusals take the same shape, so
     // the Shortcut reads out "check the token" rather than nothing.
-    const json =
-      new URL(req.url, 'http://x').searchParams.get('format') === 'json' ||
-      /application\/json/i.test(req.headers.accept ?? '')
+    const params = new URL(req.url, 'http://x').searchParams
+    const json = params.get('format') === 'json' || /application\/json/i.test(req.headers.accept ?? '')
+    // The Watch or earbuds (?from=watch, ?from=airpods): shorter answers, and
+    // with earbuds the conversation can stay open (askReply's `more`).
+    const wear = wearFrom(params.get('from'))
     const reply = (code, text) => {
       res.writeHead(code, {
         'content-type': `${json ? 'application/json' : 'text/plain'}; charset=utf-8`,
@@ -930,16 +1008,18 @@ const handleRequest = async (req, res) => {
     }
     const question = questionFrom(body, req.headers['content-type'])
     if (!question) return reply(400, 'I did not catch a question.')
-    console.log('[merv] question from the phone')
+    console.log(`[merv] question from the ${wear === 'phone' ? 'phone' : wear === 'watch' ? 'watch' : 'earbuds'}`)
     phoneAsked()
     const send = (answer) => {
       if (!json) return reply(200, answer.say || 'Done.')
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(askReply(answer)))
+      res.end(JSON.stringify(askReply({ ...answer, more: answer.more ?? (wear === 'ears' && wantsReply(answer.say)) })))
     }
+    // "Thanks", "that's all": the conversation is over. No agent, no wait.
+    if (isGoodbye(question)) return send({ say: 'Anytime.', more: false })
     // One at a time: two phones, or a retry while the first is still running,
     // should queue rather than race two agents over the same dashboard.
-    const run = askQueue.then(() => answerHeadless(question, { actions: json }))
+    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear }))
     askQueue = run.catch(() => {})
     try {
       const answer = await run
@@ -959,7 +1039,7 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
+    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, ...(IS_CORE ? { core: true } : {}) }))
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -1369,7 +1449,7 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
-async function answerHeadless(question, { actions = false } = {}) {
+async function answerHeadless(question, { actions = false, wear = 'phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
   let shortcut = null
@@ -1397,13 +1477,21 @@ async function answerHeadless(question, { actions = false } = {}) {
       options: {
         // No display, interface, camera, browser or phone tools: every one of
         // them draws on, or asks, a page that is not open.
-        mcpServers: { ...MCP_SERVERS, merv_dash: dashServer(), ...phone },
+        mcpServers: {
+          ...MCP_SERVERS,
+          merv_dash: dashServer(),
+          ...phone,
+          // The computers are not the page: "open Spotify on the PC" from the
+          // phone or AirPods reaches whichever desktop app is connected.
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet() }) }),
+        },
         systemPrompt: [
           PROMPT_CORE,
           `Right now it is ${new Date().toString()}.\n\n`,
           PROMPT_DASH,
           PROMPT_TOOLS,
           PROMPT_HEADLESS,
+          PROMPT_WEAR[wear] ?? '',
           phone.merv_phone ? PROMPT_HEADLESS_ACTIONS : '',
         ].join(''),
         ...baseOptions(),
@@ -1622,6 +1710,10 @@ wss.on('connection', (socket, req) => {
    */
   const waiting = new Map()
   let asks = 0
+  /** This socket's computer, once its desktop app has said hello. */
+  let deviceId = null
+  /** This conversation's device tools, to stop a live view when it closes. */
+  let devicesHere = null
 
   const ask = (kind, args, timeoutMs = 20_000) =>
     new Promise((resolve, reject) => {
@@ -1756,9 +1848,23 @@ wss.on('connection', (socket, req) => {
         // The user's own Chrome, over the extension's native-host socket. It
         // holds no per-connection state, but it is built here with the rest so
         // the write gate is read once, at the same point as everything else.
-        ...(DISABLED.has('browser')
+        // Not on MERV Core: no Chrome runs on that box, and "open Chrome"
+        // means the computer the user is at, which merv_devices reaches.
+        ...(!chromeHere()
           ? {}
           : { merv_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) }),
+        // Apps and pages on the user's own computers (bridge/devices.mjs).
+        ...(DISABLED.has('devices')
+          ? {}
+          : {
+              merv_devices: (devicesHere = devicesServer(DEVICES, {
+                hereId: () => deviceId,
+                allowWrites: ALLOW_WRITES,
+                show: (blade) => send({ type: 'blade', blade }),
+                from: isPhone ? 'your phone' : 'MERV',
+                tailnet: () => readTailnet(),
+              })),
+            }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')
@@ -1925,6 +2031,24 @@ wss.on('connection', (socket, req) => {
     }
   })()
 
+  // The start-up checks the boot sequence shows: Claude's sign-in and every
+  // connector's live state, asked of this session before anyone speaks, so
+  // the dashboard opens with them already connected. Once they are in, the
+  // HUD's server list is refreshed with what actually answered.
+  void runChecks(session, send, {
+    isClosed: () => closed,
+    // Signed in is ready, as far as the dashboard's Claude tiles go: they no
+    // longer wait for the first question to turn green.
+    onBrain: (ok) => noteBrain(ok ? 'ready' : 'error', ok ? MODEL : undefined),
+  }).then(({ servers }) => {
+    if (closed || !servers.length) return
+    const usable = servers
+      .filter((s) => s.status !== 'needs-auth' && s.status !== 'failed' && s.status !== 'disabled')
+      .map((s) => s.name)
+    send({ type: 'ready', servers: usable })
+    console.log(`[merv] start-up checks: ${usable.length}/${servers.length} connectors usable`)
+  })
+
   socket.on('message', (raw) => {
     let msg
     try {
@@ -1933,7 +2057,16 @@ wss.on('connection', (socket, req) => {
       return
     }
 
+    if (msg.type === 'device-hello') {
+      // A desktop app, offering this computer to act on.
+      if (deviceId) DEVICES.gone(deviceId)
+      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask })
+      console.log(`[merv] computer connected: ${msg.name} (${msg.platform})`)
+      return
+    }
+
     if (msg.type === 'ask' && typeof msg.text === 'string') {
+      if (deviceId) DEVICES.touch(deviceId)
       if (isPhone) phoneAsked()
       else localAsked(socket)
       /**
@@ -1991,6 +2124,8 @@ wss.on('connection', (socket, req) => {
   })
 
   socket.on('close', () => {
+    devicesHere?.stopLive?.()
+    if (deviceId) DEVICES.gone(deviceId)
     noteSession(-1)
     console.log('[merv] client disconnected')
     closed = true

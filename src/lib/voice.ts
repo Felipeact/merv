@@ -1,7 +1,7 @@
 import { BRIDGE_HTTP_URL, env } from '../config'
 import * as whisper from './whisper'
 import { getMic } from './audio'
-import { speakingNow, speakingSince } from './tts'
+import { speakingNow, speakingSince, spokenBetween } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
 import { fromOwner, warmVoiceGate } from './voicegate'
@@ -310,7 +310,8 @@ function isEcho(heard: string, spoken: string): boolean {
   // way. Demand a total match before discarding it — the cost of dropping a
   // real question is much higher than the cost of one stray echo getting in.
   if (content.length < 2) {
-    if (all.length < 2) return false
+    // A single word of his own ("Navigating.") is still his own. A word he
+    // did not say — "yes", "Chrome" — passes.
     return all.every((w) => mine.has(w))
   }
 
@@ -464,6 +465,9 @@ class SttHttpError extends Error {
   }
 }
 
+/** One captured clip, with when it was recorded (wall-clock ms). */
+type Clip = { blob: Blob; from: number; to: number }
+
 /** VAD-cut segments, each transcribed by Scribe or by local Whisper. */
 async function startSegmentVoice(
   h: VoiceHandlers,
@@ -485,7 +489,7 @@ async function startSegmentVoice(
    * Order is preserved because the drain is single-flight, which matters —
    * "London" arriving before "what's the weather in" is worse than either.
    */
-  const pendingAudio: Blob[] = []
+  const pendingAudio: Clip[] = []
   let draining = false
 
   /**
@@ -510,7 +514,7 @@ async function startSegmentVoice(
    * transcript arriving — and the transcript belongs to the mode the user is in
    * now, not the one they interrupted.
    */
-  const transcribe = async (blob: Blob) => {
+  const transcribe = async ({ blob, from, to }: Clip) => {
     const mode = h.mode()
     if (mode === 'deaf') return
     const t0 = performance.now()
@@ -544,7 +548,7 @@ async function startSegmentVoice(
 
       // His own voice, come back through the microphone. The raised guard
       // threshold stops most of it at the door; this catches the rest.
-      if (isEcho(said, speakingNow())) {
+      if (isEcho(said, `${spokenBetween(from, to)} ${speakingNow()}`.trim())) {
         drop('echo of his own voice')
         return
       }
@@ -577,6 +581,9 @@ async function startSegmentVoice(
         }
         return
       }
+
+      // Talking over him, and it was not his own voice: now cut him off.
+      if (h.mode() === 'guard') h.onSpeechStart()
 
       // Not a turn yet — a piece of one. The assembler decides when the thought
       // is finished, reading the words and whether the room is still noisy.
@@ -621,20 +628,16 @@ async function startSegmentVoice(
       // Standing down mid-thought throws the thought away with it. Otherwise
       // held text would surface as the opening of the *next* conversation.
       if (mode === 'wake') assemble.cancel()
-      // The barge-in. In guard mode the user has started talking over him, and
-      // because the guard threshold is high this is a real interruption rather
-      // than leaked playback — so cut him off now, do not wait for the words.
-      if (mode === 'guard') {
-        const since = speakingSince()
-        if (since && Date.now() - since < SELF_GUARD_MS) {
-          diag.selfGuarded++
-          return
-        }
-        h.onSpeechStart()
-      }
+      // No barge-in on sound alone. Cutting him off the moment the level rose
+      // meant his own voice, leaking past echo cancellation from the
+      // speakers, interrupted him and then came back as the user's next
+      // question, and he held a conversation with himself. The interruption
+      // now waits for the words (see transcribe): a second later, but only
+      // ever for something that is not his own sentence.
     },
-    onEnd: (blob) => {
-      pendingAudio.push(blob)
+    onEnd: (blob, ms) => {
+      const to = Date.now()
+      pendingAudio.push({ blob, from: to - ms, to })
       void drain()
     },
     onLevel: (v) => {

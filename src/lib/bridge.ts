@@ -1,6 +1,7 @@
 import type { AskHandlers } from './anthropic'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
+import { desktop } from './desktop'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
@@ -35,6 +36,16 @@ type Frame = {
   seconds?: number
   when?: string
   servers?: Array<string | { name?: string }>
+  items?: Check[]
+  done?: boolean
+}
+
+/** One start-up check, as the boot sequence shows it (bridge/checks.mjs). */
+export type Check = {
+  id: string
+  name: string
+  state: 'pending' | 'ok' | 'warn' | 'fail' | 'off' | 'standby'
+  detail: string
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -52,6 +63,16 @@ export const bridgeServers = () => servers
 let onServers: ((s: string[]) => void) | null = null
 export function watchServers(fn: (s: string[]) => void) {
   onServers = fn
+}
+
+/** The start-up checks: Claude's sign-in and each connector's live state,
+ *  pushed as they settle. The latest is kept so a late subscriber still sees
+ *  where things are. */
+let checks: { items: Check[]; done: boolean } | null = null
+let onChecks: ((items: Check[], done: boolean) => void) | null = null
+export function watchChecks(fn: (items: Check[], done: boolean) => void) {
+  onChecks = fn
+  if (checks) fn(checks.items, checks.done)
 }
 
 /** Panels arrive out of band — they're pushed while a turn is in flight,
@@ -177,6 +198,25 @@ function dispatch(ws: WebSocket) {
         .filter(Boolean)
       onServers?.(servers)
       firstReady.resolve()
+    } else if (msg.type === 'device-op' && msg.id) {
+      // The brain, wherever it runs, asking this computer to open or close an
+      // app (bridge/devices.mjs → desktop/device.cjs). Always answered.
+      const id = msg.id
+      const op = String(msg.op ?? '')
+      const args = (msg.args ?? {}) as Record<string, unknown>
+      const run: Promise<Record<string, unknown>> = !desktop?.deviceOp
+        ? Promise.resolve({ error: 'This screen is not the MERV desktop app.' })
+        : op === 'camera'
+          ? cameraForDevice(args)
+          : desktop.deviceOp(op, args)
+      run
+        .catch((err: Error) => ({ error: String(err?.message ?? err) }))
+        .then((result) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id, ...result }))
+        })
+    } else if (msg.type === 'checks' && Array.isArray(msg.items)) {
+      checks = { items: msg.items, done: !!msg.done }
+      onChecks?.(checks.items, checks.done)
     } else if (msg.type === 'panel' && msg.panel) {
       onPanel?.(msg.panel)
     } else if (msg.type === 'blade' && msg.blade) {
@@ -209,6 +249,41 @@ function dispatch(ws: WebSocket) {
       onUi?.(msg.op, (msg.args ?? {}) as Record<string, unknown>)
     }
   })
+}
+
+/**
+ * This computer's camera, asked for from another device ("show me the
+ * office"). Taken by this page with the same code as "MERV, look at this",
+ * so the camera's light comes on and MERV's own on-screen "looking" line
+ * shows; the desktop app also puts a line on the screen, in case MERV's
+ * window is hidden. Never a silent camera.
+ */
+async function cameraForDevice(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!onCapture) return { error: 'The camera is not available on this computer.' }
+  const from = typeof args.from === 'string' && args.from ? ` for ${args.from}` : ''
+  void desktop?.deviceOp?.('notice', { label: `Camera on${from}` })
+  const seconds = Math.max(0, Math.min(10, Number(args.seconds) || 0))
+  const shot = await onCapture({
+    mode: seconds ? 'watch' : 'look',
+    reason: `viewed from another device${from}`,
+    seconds: Math.max(2, seconds || 6),
+    when: 'now',
+  })
+  return shot.error ? { error: shot.error } : { text: 'From the camera.', data: shot.data, mimeType: shot.mimeType }
+}
+
+/**
+ * Tell the bridge this screen is a computer it can open apps on: the desktop
+ * app, with app control on. A browser tab or the phone says nothing, and so
+ * is never offered as a device.
+ */
+function announceDevice(ws: WebSocket) {
+  void desktop
+    ?.deviceInfo?.()
+    .then((info) => {
+      if (info && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'device-hello', ...info }))
+    })
+    .catch(() => {})
 }
 
 function connect(): Promise<WebSocket> {
@@ -245,6 +320,7 @@ function connect(): Promise<WebSocket> {
       socket = ws
       attempt = 0
       dispatch(ws)
+      announceDevice(ws)
       settle(null)
       onConnection?.(everConnected ? 'reconnected' : 'open')
       everConnected = true

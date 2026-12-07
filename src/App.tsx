@@ -6,13 +6,14 @@ import { Ignition } from './ui/Ignition'
 import { Orb } from './ui/Orb'
 import { LockScreen } from './ui/LockScreen'
 import { useLockGate } from './ui/useLockGate'
-import { desktop } from './lib/desktop'
+import { desktop, TERMINAL } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
 import { Dashboard } from './ui/dash/Dashboard'
 import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
 import { useStore } from './store'
+import type { Check } from './lib/bridge'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
 import { createSpeaker, cycleVoice, currentVoiceName, unlockSpeech } from './lib/tts'
 import * as sfx from './lib/sfx'
@@ -28,6 +29,7 @@ import {
   warm,
   interrupt,
   watchServers,
+  watchChecks,
   watchPanels,
   watchBlades,
   watchCapture,
@@ -63,6 +65,9 @@ const AWAIT_SPEECH_MS = 14000
  *  again to continue a thought. */
 const FOLLOW_UP_MS = 11000
 
+/** A yes to MERV's question, in the words people use for one. */
+const SAID_YES = /^\W*(yes|yeah|yep|yup|sure|ok(ay)?|please|go ahead|do it|install( it)?|sim|pode|claro)\b/i
+
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
 const newId = () =>
@@ -76,6 +81,32 @@ const NAME = '(?:merv|merve|murv|mirv|merf|murf|murph|mervs)'
 const BARE_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Merv, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|hello|hallo|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+
+
+/** "MERV online. All systems connected." — or which ones need a look. */
+function introLine(checks: Check[]): string {
+  const trouble = checks.filter((c) => c.state === 'fail' || c.state === 'warn').map((c) => c.name)
+  if (!checks.length) return 'MERV online.'
+  if (!trouble.length) return 'MERV online. All systems connected.'
+  const list = trouble.length === 1 ? trouble[0] : `${trouble.slice(0, -1).join(', ')} and ${trouble.at(-1)}`
+  return `MERV online. ${list} ${trouble.length === 1 ? 'needs' : 'need'} attention.`
+}
+
+/** Resolves once the bridge's start-up checks are done, or after `capMs`. */
+function checksSettled(capMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (useStore.getState().checksDone) return resolve()
+    const stop = useStore.subscribe((s) => {
+      if (s.checksDone) finish()
+    })
+    const timer = setTimeout(finish, capMs)
+    function finish() {
+      stop()
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+}
 
 export default function App() {
   const store = useStore
@@ -96,6 +127,8 @@ export default function App() {
   // Set when MERV has just asked whether to install an update, so the reply
   // ("yes", "not now") reaches the brain with what it answers.
   const updateNote = useRef<string | null>(null)
+  /** As a terminal: the version just offered, so a yes installs it here. */
+  const updateAsked = useRef<string | null>(null)
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -163,7 +196,22 @@ export default function App() {
     try {
       const note = updateNote.current
       updateNote.current = null
-      const { text } = await ask(note ? `${note}\n\n${said}` : said, history.current, {
+      const offered = updateAsked.current
+      updateAsked.current = null
+      // As a terminal, a yes to the update is answered here: the brain is on
+      // MERV Core and can't install this computer's app.
+      const answer: typeof ask =
+        offered && desktop && SAID_YES.test(said)
+          ? async (_q, _h, handlers) => {
+              const r = await desktop!.installUpdate()
+              const text = r.ok
+                ? `Installing version ${r.version ?? offered}. I'll be back in about a minute.`
+                : `I couldn't install it. ${r.error ?? ''}`.trim()
+              handlers.onText(text)
+              return { text, tools: [] }
+            }
+          : ask
+      const { text } = await answer(note ? `${note}\n\n${said}` : said, history.current, {
         onText: (delta) => {
           if (stale()) return
           if (!started) {
@@ -388,6 +436,7 @@ export default function App() {
     s.setPhase('boot')
 
     watchServers((servers) => store.getState().setConnected(servers))
+    watchChecks((items, done) => store.getState().setChecks(items, done))
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
 
@@ -532,6 +581,11 @@ export default function App() {
     // still rising as the reactor lands.
     await new Promise((r) => setTimeout(r, QUICK_BOOT ? 300 : 9200)) // boot sequence
     await warming
+    // The boot log shows real checks — Claude signed in, each connector up —
+    // so the dashboard waits for them to settle, and opens already connected.
+    // Capped: a connector that is slow to answer connects on first use, and
+    // is not worth holding the whole interface for.
+    if (usingBridge && !QUICK_BOOT) await checksSettled(12_000)
     store.getState().setConnected(connectedLabels())
 
     // The analyser is what makes the reactor pulse with your voice. It needs a
@@ -566,6 +620,18 @@ export default function App() {
     })
 
     store.getState().setPhase('dormant')
+
+    // The intro, in his own voice. It used to be a recorded clip inherited
+    // from the project MERV was forked from, which said the wrong name; a
+    // line spoken by MERV's voice can only ever say his. It reports the
+    // start-up checks too, so a connector that failed is heard, not just
+    // shown. Not at login (quiet start), where nobody is listening yet.
+    if (!QUICK_BOOT) {
+      const intro = createSpeaker()
+      speaker.current = intro
+      intro.say(introLine(store.getState().checks))
+      void intro.end()
+    }
   }
 
   // -- dashboard actions ----------------------------------------------------
@@ -634,10 +700,14 @@ export default function App() {
       spk.say(`A new version of MERV is ready, ${version}. Shall I install it now? I'll be gone for about a minute while I restart.`)
       void spk.end()
       listen(AWAIT_SPEECH_MS)
-      updateNote.current =
-        `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
-        'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
-        'and that they can ask you about updates any time.]'
+      updateNote.current = TERMINAL
+        ? `[Not said by the user: you just asked them whether to install the MERV app update to version ${version} ` +
+          'on this computer, and they did not say yes. If they said no or later, say you will ask again tomorrow, ' +
+          'and that they can also install it from the tray menu.]'
+        : `[Not said by the user: you just asked them whether to install the MERV update to version ${version}. ` +
+          'If they say yes, call install_update. If they say no or later, say you will ask again tomorrow ' +
+          'and that they can ask you about updates any time.]'
+      if (TERMINAL) updateAsked.current = version
     }
 
     const unsub = store.subscribe((s, prev) => {
@@ -646,6 +716,7 @@ export default function App() {
       if (s.phase === 'dormant') {
         // The question went unanswered; a later "yes" is not about it.
         updateNote.current = null
+        updateAsked.current = null
         if (pending) clearTimeout(pending)
         pending = setTimeout(offer, 1500)
       }

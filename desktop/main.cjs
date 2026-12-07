@@ -32,9 +32,12 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  net: webNet,
   powerSaveBlocker,
   session,
   shell,
+  desktopCapturer,
+  screen: displays,
   systemPreferences,
 } = require('electron')
 const { spawn, execFileSync } = require('node:child_process')
@@ -44,6 +47,9 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const { makeUpdates } = require('./updates.cjs')
+const core = require('./core.cjs')
+const { makeDevice } = require('./device.cjs')
+const { makeOverlay } = require('./overlay.cjs')
 
 const ROOT = app.getAppPath()
 const DIST = path.join(ROOT, 'dist')
@@ -61,7 +67,21 @@ if (!app.requestSingleInstanceLock()) {
 /* ------------------------------------------------------------- settings */
 
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json')
-const DEFAULTS = { writes: false, startAtLogin: false, phone: false, quick: false, lockWindows: false, updateOffered: null }
+const DEFAULTS = {
+  writes: false,
+  // Always on in the installed app (see alwaysStartAtLogin); kept as a record.
+  startAtLogin: true,
+  // You chose "Stop using MERV Core": don't join one again by yourself.
+  coreDeclined: false,
+  phone: false,
+  quick: false,
+  lockWindows: false,
+  updateOffered: null,
+  // MERV Core's address, when this computer is a terminal for it (desktop/core.cjs).
+  core: '',
+  // Let MERV open, list and close apps on this computer (desktop/device.cjs).
+  device: true,
+}
 
 function readSettings() {
   try {
@@ -76,6 +96,9 @@ function saveSettings(patch) {
   fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true })
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2))
 }
+
+/** MERV Core this app is a terminal for, or null: then it is its own MERV. Fixed for a run. */
+const CORE = core.normalizeCoreAddress(settings.core)
 
 /* ------------------------------------------------------------- PATH */
 
@@ -143,6 +166,66 @@ ipcMain.on('update:ready', (event) => {
 ipcMain.on('update:offered', (event, version) => {
   if (!fromOurPage(event) || typeof version !== 'string') return
   saveSettings({ updateOffered: { version, at: Date.now() } })
+})
+
+/**
+ * Asked by the page itself, after you said yes to its offer. Only as a
+ * terminal: the brain is on MERV Core then, and can't reach this app.
+ */
+ipcMain.handle('update:install', async (event) => {
+  if (!CORE || !fromOurPage(event)) return { ok: false, error: 'not available' }
+  return updates.install({ beforeRestart: () => (quitting = true) })
+})
+
+/**
+ * This computer's apps, for the brain wherever it runs (desktop/device.cjs,
+ * bridge/devices.mjs). Checked by exact origin, not prefix: these open things.
+ */
+// The pointer needs the app ready (it opens a window), so it is made on
+// first use, which is always after start-up.
+let overlay = null
+const device = makeDevice(
+  shell,
+  {
+    point: (at, label) => (overlay ??= makeOverlay()).point(at, label),
+    startButton: () => (overlay ??= makeOverlay()).startButton(),
+    corner: () => (overlay ??= makeOverlay()).corner(),
+  },
+  captureScreen,
+)
+
+/** The screen the mouse is on, as a JPEG small enough to send and to read. */
+async function captureScreen() {
+  const display = displays.getDisplayNearestPoint(displays.getCursorScreenPoint())
+  const scale = Math.min(1, 1600 / (display.size.width * display.scaleFactor))
+  const size = {
+    width: Math.round(display.size.width * display.scaleFactor * scale),
+    height: Math.round(display.size.height * display.scaleFactor * scale),
+  }
+  // The pointer's "Screenshot taken" label may be in the picture. Left in on
+  // purpose: it is what the person at this computer saw.
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
+  const source = sources.find((s) => String(s.display_id) === String(display.id)) ?? sources[0]
+  if (!source) throw new Error('no screen to capture')
+  return { data: source.thumbnail.toJPEG(78).toString('base64'), mimeType: 'image/jpeg' }
+}
+const exactlyOurPage = (event) => {
+  try {
+    return Boolean(origin) && new URL(String(event.senderFrame?.url ?? '')).origin === new URL(origin).origin
+  } catch {
+    return false
+  }
+}
+ipcMain.handle('device:info', (event) => {
+  if (!exactlyOurPage(event) || !settings.device) return null
+  return device.info()
+})
+ipcMain.handle('device:op', async (event, op, args) => {
+  if (!exactlyOurPage(event)) return { error: 'not available' }
+  if (!settings.device) return { error: 'App control is turned off on this computer (MERV tray menu).' }
+  const result = await device.op(String(op ?? ''), args)
+  console.log(`[merv] device ${op}: ${result.error ? `refused (${result.error})` : 'done'}`)
+  return result
 })
 
 /** Asked by the brain (bridge/app.mjs), over the bridge's IPC channel. */
@@ -519,9 +602,34 @@ function createWindow(hidden) {
   // A reload (the lock does one) starts a new page, which says when it listens.
   win.webContents.on('did-start-loading', () => (pageTakesOffers = false))
 
+  if (CORE) {
+    // The Core is out of reach (switched off, or Tailscale down here): say so
+    // in the window, and come back by ourselves when it answers.
+    win.webContents.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+      if (!isMainFrame || code === -3 /* aborted: a reload or our own navigation */) return
+      if (!String(url).startsWith(CORE)) return
+      bridgeLog.write(`[desktop] could not load MERV Core (${code})\n`)
+      void win?.loadURL(core.offlinePage(CORE))
+      waitForCore()
+    })
+  }
+
   // Opened by you: the full start-up show. Started hidden at login: quiet, so
   // nothing plays from a window nobody opened.
   void win.loadURL(`${origin}/?autostart${hidden ? '&quiet' : ''}`)
+}
+
+/** Look for the Core every 15 seconds until it answers, then load MERV. */
+let waitingForCore = null
+function waitForCore() {
+  if (waitingForCore) return
+  waitingForCore = setInterval(async () => {
+    if (!(await core.probeCore(CORE, webNet.fetch))) return
+    clearInterval(waitingForCore)
+    waitingForCore = null
+    // A reconnection, not a start: no show.
+    void win?.loadURL(`${origin}/?autostart&quiet`)
+  }, 15_000)
 }
 
 /** Hand the page one of its lock events (src/ui/useLockGate.ts). */
@@ -590,6 +698,44 @@ function setStartAtLogin(on) {
     // Windows passes these; macOS reports wasOpenedAtLogin instead.
     args: app.isPackaged ? ['--hidden'] : [ROOT, '--hidden'],
   })
+}
+
+/**
+ * MERV starts with the computer, always: he is the thing that answers "Hey
+ * Merv", and a terminal for MERV Core that is not running is no terminal. The
+ * tray no longer offers to turn it off. Only in the installed app, so a dev
+ * run does not register itself as a login item.
+ */
+function alwaysStartAtLogin() {
+  if (!app.isPackaged) return
+  try {
+    setStartAtLogin(true)
+  } catch (err) {
+    bridgeLog.write(`[desktop] could not set start at login: ${err?.message ?? err}\n`)
+  }
+}
+
+/**
+ * MERV Core by default: on a computer that is not yet a terminal, look for a
+ * Core on the tailnet, and if there is one, use it. Quick and silent; with no
+ * Tailscale or no Core this computer runs its own MERV as before. Not after
+ * you chose "Stop using MERV Core".
+ */
+async function joinCoreIfThere() {
+  if (CORE || settings.coreDeclined) return false
+  try {
+    const { tailnetPeers, tailnetName } = await phoneModule()
+    if (tailnetName().problem) return false
+    const found = await core.findCores(tailnetPeers(), coreFetch, 4000)
+    if (!found.length) return false
+    bridgeLog.write(`[desktop] MERV Core found at ${found[0]}; using it\n`)
+    saveSettings({ core: found[0], phone: false })
+    relaunch()
+    return true
+  } catch (err) {
+    bridgeLog.write(`[desktop] looking for MERV Core failed: ${err?.message ?? err}\n`)
+    return false
+  }
 }
 
 function openedHidden() {
@@ -764,6 +910,204 @@ async function showPhoneSetup() {
   }
 }
 
+/* ------------------------------------------------------------- MERV Core */
+
+/**
+ * Tell MERV Core that what this window sends comes from a desktop terminal,
+ * so the Core puts it behind the lock (bridge/server.mjs, fromPhone). Only on
+ * requests to the Core, and only from this app's own session.
+ */
+function markAsTerminal() {
+  const host = new URL(CORE).host
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: [`https://${host}/*`, `wss://${host}/*`] },
+    (details, done) => {
+      done({ requestHeaders: { ...details.requestHeaders, 'x-merv-terminal': 'desktop' } })
+    },
+  )
+}
+
+/**
+ * The Core's dialogs, in front of MERV's window. Opened from the tray with no
+ * window behind them, Windows can put a dialog under everything else, which
+ * looks as if the menu item did nothing.
+ */
+function ask(options) {
+  show()
+  return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+}
+
+/** Chromium's network stack (it resolves tailnet names as the system does), bound. */
+const coreFetch = (url, init) => webNet.fetch(url, init)
+
+/** Run a tray action; say so, rather than nothing, if it fails. */
+function guarded(name, fn) {
+  return async () => {
+    try {
+      await fn()
+    } catch (err) {
+      bridgeLog.write(`[desktop] ${name} failed: ${err?.stack ?? err}\n`)
+      dialog.showErrorBox(`MERV: ${name} failed`, `${err?.message ?? err}\n\nThe details are in ${LOG_DIR}.`)
+    } finally {
+      tray?.setToolTip('MERV')
+    }
+  }
+}
+
+/** Start again with new settings: which MERV this app is is fixed for a run. */
+function relaunch() {
+  app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden') })
+  app.quit()
+}
+
+/**
+ * Find MERV Core on your tailnet (or take its address from the clipboard),
+ * and make this computer a terminal for it.
+ */
+async function connectToCore() {
+  bridgeLog.write('[desktop] looking for MERV Core\n')
+  tray?.setToolTip('MERV: looking for MERV Core…')
+  const { tailnetPeers, tailnetName } = await phoneModule()
+  const here = tailnetName()
+  if (here.problem) {
+    await ask({
+      type: 'warning',
+      message: 'Connecting to MERV Core needs Tailscale on this computer',
+      detail: here.problem.join('\n'),
+    })
+    return
+  }
+  const peers = tailnetPeers()
+  const found = await core.findCores(peers, coreFetch)
+  bridgeLog.write(`[desktop] asked ${peers.length} tailnet devices; MERV Core at: ${found.join(', ') || 'none'}\n`)
+  // A promise in this Electron, a string in older ones; await takes either.
+  const pasted = core.normalizeCoreAddress(String((await clipboard.readText()) ?? "").split(/\s+/)[0])
+
+  let address = null
+  if (found.length) {
+    const buttons = [...found.slice(0, 3).map((a) => `Connect to ${core.coreLabel(a)}`), 'Cancel']
+    const { response } = await ask({
+      type: 'question',
+      message: found.length === 1 ? `Found MERV Core: ${core.coreLabel(found[0])}` : 'Found MERV Core on more than one device',
+      detail: found.map((a) => a).join('\n'),
+      buttons,
+      cancelId: buttons.length - 1,
+      defaultId: 0,
+      noLink: true,
+    })
+    if (response < buttons.length - 1) address = found[response]
+    else return
+  } else {
+    const buttons = pasted ? [`Use ${core.coreLabel(pasted)} (from the clipboard)`, 'Cancel'] : ['OK']
+    const { response } = await ask({
+      type: 'info',
+      message: 'MERV Core was not found on your tailnet',
+      detail:
+        'Check that the mini PC is on and that Tailscale shows it online.\n\n' +
+        'Or give its address: on the mini PC run `merv-core info`, copy the App address ' +
+        '(https://…ts.net), then choose Connect to MERV Core again.' +
+        (pasted ? `\n\nThe clipboard holds ${pasted}.` : ''),
+      buttons,
+      cancelId: buttons.length - 1,
+      defaultId: 0,
+      noLink: true,
+    })
+    if (!pasted || response !== 0) return
+    if (!(await core.probeCore(pasted, coreFetch, 8000))) {
+      await ask({
+        type: 'warning',
+        message: `MERV Core did not answer at ${pasted}`,
+        detail: 'Check the address, that the mini PC is on, and that this computer is signed in to Tailscale.',
+      })
+      return
+    }
+    address = pasted
+  }
+
+  const local = core.readLocalStores()
+  const localCount = core.countStores(local)
+  const { response, checkboxChecked } = await ask({
+    type: 'question',
+    message: `Use MERV Core on ${core.coreLabel(address)}?`,
+    detail:
+      'This computer stops running its own MERV and becomes a terminal for the Core: the same ' +
+      'MERV, with the same memory, as on your phone. You keep the window, the voice, the camera ' +
+      'and the lock here.\n\n' +
+      '• Phone access on this computer turns off: your phone uses the Core from now on.\n' +
+      '• Actions run on the mini PC, not on this computer.\n' +
+      '• Set up the lock again here (code, face, voice): it now lives on the Core.\n\n' +
+      'MERV restarts. You can go back from the tray at any time.',
+    buttons: ['Connect and restart', 'Cancel'],
+    cancelId: 1,
+    defaultId: 0,
+    noLink: true,
+    ...(localCount
+      ? { checkboxLabel: `Copy this computer's memory, tasks and schedule to the Core (${localCount} items)`, checkboxChecked: true }
+      : {}),
+  })
+  if (response !== 0) return
+  if (localCount && checkboxChecked) {
+    const r = await core.copyToCore(address, local, fetch)
+    bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
+    await ask({
+      type: r.ok ? 'info' : 'warning',
+      message: r.ok ? 'Copied to MERV Core' : 'Not copied yet',
+      detail: r.ok
+        ? r.message
+        : `${r.message}\n\nYou can do it later: tray → Copy this computer's memory to the Core…`,
+    })
+  }
+  saveSettings({ core: address, phone: false, coreDeclined: false })
+  relaunch()
+}
+
+/** As a terminal: bring this computer's own MERV's memory to the Core, again or later. */
+async function copyMemoryToCore() {
+  const local = core.readLocalStores()
+  const n = core.countStores(local)
+  if (!n) {
+    await ask({
+      type: 'info',
+      message: 'Nothing to copy',
+      detail: `This computer's own MERV has no memory, tasks or schedule saved (${core.localHome()}).`,
+    })
+    return
+  }
+  const counts = `${local.memory.length} memories, ${local.tasks.length} tasks, ${local.schedule.length} events, ${local.workflows.length} workflows`
+  const { response } = await ask({
+    type: 'question',
+    message: `Copy this computer's memory to MERV Core?`,
+    detail:
+      `${counts}.\n\nThe Core only adds what it doesn't already have; nothing there is removed, ` +
+      'and it keeps a backup of how it was. Nothing on this computer changes.',
+    buttons: ['Copy', 'Cancel'],
+    cancelId: 1,
+    defaultId: 0,
+    noLink: true,
+  })
+  if (response !== 0) return
+  const r = await core.copyToCore(CORE, local, fetch)
+  bridgeLog.write(`[desktop] copy to MERV Core: ${r.message}\n`)
+  await ask({ type: r.ok ? 'info' : 'warning', message: r.ok ? 'Copied to MERV Core' : 'Not copied', detail: r.message })
+}
+
+async function leaveCore() {
+  const { response } = await ask({
+    type: 'question',
+    message: 'Stop using MERV Core?',
+    detail:
+      'This computer runs its own MERV again, with its own memory, as before. MERV Core keeps ' +
+      'running for your phone. MERV restarts.',
+    buttons: ['Stop using MERV Core', 'Cancel'],
+    cancelId: 1,
+    defaultId: 1,
+    noLink: true,
+  })
+  if (response !== 0) return
+  saveSettings({ core: '', coreDeclined: true })
+  relaunch()
+}
+
 /* ------------------------------------------------------------- tray */
 
 function buildTray() {
@@ -785,35 +1129,39 @@ function refreshTray() {
         { label: 'Lock now', click: () => pageEvent('merv:lock-now', false) },
         { label: 'Lock settings…', click: () => pageEvent('merv:lock-settings', true) },
         { type: 'separator' },
-        {
-          label: 'Allow actions (send, click, run Shortcuts)',
-          type: 'checkbox',
-          checked: settings.writes,
-          click: async (item) => {
-            saveSettings({ writes: item.checked })
-            stopBridge()
-            await startBridge(origin)
-            win?.webContents.reload()
+        // As a terminal these are the Core's to set (merv-core actions, /etc/merv/core.env).
+        ...(CORE ? [] : [
+          {
+            label: 'Allow actions (send, click, run Shortcuts)',
+            type: 'checkbox',
+            checked: settings.writes,
+            click: async (item) => {
+              saveSettings({ writes: item.checked })
+              stopBridge()
+              await startBridge(origin)
+              win?.webContents.reload()
+            },
           },
-        },
-        {
-          label: 'Quick answers (faster, less thorough)',
-          type: 'checkbox',
-          checked: settings.quick,
-          click: async (item) => {
-            saveSettings({ quick: item.checked })
-            stopBridge()
-            await startBridge(origin)
-            win?.webContents.reload()
+          {
+            label: 'Quick answers (faster, less thorough)',
+            type: 'checkbox',
+            checked: settings.quick,
+            click: async (item) => {
+              saveSettings({ quick: item.checked })
+              stopBridge()
+              await startBridge(origin)
+              win?.webContents.reload()
+            },
           },
-        },
+        ]),
         {
-          label: 'Start with this computer',
+          label: 'Let MERV open and close apps here',
           type: 'checkbox',
-          checked: settings.startAtLogin,
+          checked: settings.device,
           click: (item) => {
-            setStartAtLogin(item.checked)
-            refreshTray()
+            saveSettings({ device: item.checked })
+            // The page re-announces itself, or stops, on its next connection.
+            win?.webContents.reload()
           },
         },
         ...(process.platform === 'win32'
@@ -822,19 +1170,27 @@ function refreshTray() {
                 label: 'Lock Windows after it starts',
                 type: 'checkbox',
                 checked: settings.lockWindows,
-                enabled: settings.startAtLogin,
                 click: (item) => saveSettings({ lockWindows: item.checked }),
               },
             ]
           : []),
         { type: 'separator' },
-        {
-          label: 'Phone access (Tailscale)',
-          type: 'checkbox',
-          checked: Boolean(phone),
-          click: (item) => void setPhoneAccess(item.checked),
-        },
-        { label: 'Phone setup…', enabled: Boolean(phone), click: () => void showPhoneSetup() },
+        ...(CORE
+          ? [
+              { label: `Using MERV Core on ${core.coreLabel(CORE)}`, enabled: false },
+              { label: "Copy this computer's memory to the Core…", click: guarded('Copy to MERV Core', copyMemoryToCore) },
+              { label: 'Stop using MERV Core…', click: guarded('Stop using MERV Core', leaveCore) },
+            ]
+          : [
+              {
+                label: 'Phone access (Tailscale)',
+                type: 'checkbox',
+                checked: Boolean(phone),
+                click: (item) => void setPhoneAccess(item.checked),
+              },
+              { label: 'Phone setup…', enabled: Boolean(phone), click: () => void showPhoneSetup() },
+              { label: 'Connect to MERV Core…', click: guarded('Connect to MERV Core', connectToCore) },
+            ]),
         { type: 'separator' },
         updateMenuItem(),
         { label: 'Open logs folder', click: () => void shell.openPath(LOG_DIR) },
@@ -861,6 +1217,25 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') {
     // macOS asks once, with the reason from Info.plist (package.json build.mac).
     await systemPreferences.askForMediaAccess('microphone').catch(() => false)
+  }
+  alwaysStartAtLogin()
+  if (await joinCoreIfThere()) return
+
+  if (CORE) {
+    // A terminal: MERV is the Core's page, over Tailscale. Nothing of MERV's
+    // own runs here (no bridge, no phone access, no local server).
+    origin = CORE
+    bridgeLog.write(`[desktop] terminal for MERV Core at ${CORE}\n`)
+    grantMediaToOurPage()
+    markAsTerminal()
+    createWindow(openedHidden())
+    buildTray()
+    updates.start()
+    lockWindowsIfAsked()
+    if (!globalShortcut.register(HOTKEY, talk)) {
+      bridgeLog.write(`\n[desktop] could not register ${HOTKEY}; another app holds it\n`)
+    }
+    return
   }
 
   let served

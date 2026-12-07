@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# merv-core: look after MERV Core on the mini PC. `merv-core help` for the list.
+set -euo pipefail
+
+CONF=/etc/merv/install.conf
+[ -r "$CONF" ] || { echo "MERV Core is not installed here (no $CONF)." >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$CONF"
+ENV_FILE=/etc/merv/core.env
+export PATH="$MERV_NODE/bin:$PATH"
+
+as_user() {
+  if [ "$(id -un)" = "$MERV_USER" ]; then "$@"; else sudo -u "$MERV_USER" env "HOME=$MERV_HOME_DIR" "PATH=$PATH" "$@"; fi
+}
+root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+
+info() {
+  local name token
+  name="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+  token="$(root cat "$MERV_HOME_DIR/.merv/ask-token" 2>/dev/null || echo '(starts with the service)')"
+  echo
+  echo "  Service:       $(systemctl is-active merv-core 2>/dev/null || true)"
+  echo "  Version:       $(git -C "$MERV_APP" rev-parse --short HEAD) ($MERV_BRANCH)"
+  echo "  Actions:       $(grep -q '^MERV_ALLOW_WRITES=1' "$ENV_FILE" && echo on || echo off)"
+  echo
+  echo "  Phone app:     https://${name:-<tailscale name>}"
+  echo "  Hello Merv:    https://${name:-<tailscale name>}/bridge/ask?format=json"
+  echo "  Token:         $token"
+  echo
+}
+
+update() {
+  local quiet="${1:-}" before after
+  before="$(git -C "$MERV_APP" rev-parse HEAD)"
+  as_user git -C "$MERV_APP" fetch -q origin "$MERV_BRANCH"
+  after="$(git -C "$MERV_APP" rev-parse "origin/$MERV_BRANCH")"
+  if [ "$before" = "$after" ]; then
+    [ "$quiet" = "--quiet" ] || echo "MERV Core is up to date ($(git -C "$MERV_APP" rev-parse --short HEAD))."
+    return 0
+  fi
+  echo "Updating MERV Core ${before:0:7} -> ${after:0:7}"
+  as_user git -C "$MERV_APP" merge -q --ff-only "origin/$MERV_BRANCH"
+  (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error)
+  (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
+  # The service file may have changed with the update.
+  root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
+  root systemctl restart merv-core
+  echo "Updated and restarted."
+}
+
+actions() {
+  case "${1:-}" in
+    on) root sed -i 's/^MERV_ALLOW_WRITES=.*/MERV_ALLOW_WRITES=1/' "$ENV_FILE" ;;
+    off) root sed -i 's/^MERV_ALLOW_WRITES=.*/MERV_ALLOW_WRITES=0/' "$ENV_FILE" ;;
+    *) echo "merv-core actions on|off"; exit 1 ;;
+  esac
+  root systemctl restart merv-core
+  echo "Actions are $1."
+}
+
+# Forget the code, face and voice, so the next screen to open MERV sets them up
+# again. Kept as a dated copy rather than deleted, in case it was a mistake.
+lock_reset() {
+  local file="$MERV_HOME_DIR/.merv/lock.json"
+  if ! root test -e "$file"; then
+    echo "No lock is set up; MERV will ask for one on the next screen that opens it."
+    return 0
+  fi
+  root mv "$file" "$file.reset-$(date +%Y%m%d-%H%M%S)"
+  root systemctl restart merv-core
+  echo "Lock cleared. Reload MERV and it will ask for a code, your face and your voice again."
+}
+
+case "${1:-help}" in
+  info) info ;;
+  status) systemctl status merv-core --no-pager ;;
+  logs) journalctl -u merv-core -n "${2:-100}" --no-pager -f ;;
+  restart) root systemctl restart merv-core && echo "Restarted." ;;
+  stop) root systemctl stop merv-core && echo "Stopped (starts again at boot; merv-core start to start now)." ;;
+  start) root systemctl start merv-core && echo "Started." ;;
+  update) update "${2:-}" ;;
+  login) as_user claude ;;
+  actions) actions "${2:-}" ;;
+  lock-reset) lock_reset ;;
+  settings) root "${EDITOR:-nano}" "$ENV_FILE" && root systemctl restart merv-core ;;
+  *)
+    cat <<'HELP'
+merv-core — MERV Core on this mini PC
+
+  info            addresses and token for the phone and the Shortcut
+  status          is it running?
+  logs [N]        follow the log (Ctrl-C to stop)
+  restart         restart MERV Core
+  stop | start    stop or start it
+  update          update now (it also updates itself every night)
+  login           sign in to Claude again (if MERV says he's signed out)
+  actions on|off  let MERV act (run phone Shortcuts, shell, files) or only answer
+  lock-reset      forget the code, face and voice; MERV asks for them again
+  settings        edit /etc/merv/core.env, then restart
+HELP
+    ;;
+esac

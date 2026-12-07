@@ -80,7 +80,7 @@ export async function load(): Promise<Asr | null> {
  * cheerfully produce the words subtitles end with. The VAD keeps most silence
  * out; this catches the rest, plus the bracketed sound tags it emits.
  */
-const HALLUCINATIONS = /^(thank you\.?|thanks for watching!?|you|bye\.?|\.+)$/i
+const HALLUCINATIONS = /^(thank you\.?|thanks for watching!?|you|(bye[ ,.!-]*)+|\.+)$/i
 
 export function cleanTranscript(text: string): string {
   const t = text

@@ -1,3 +1,4 @@
+import type { Check } from './lib/bridge'
 import { create } from 'zustand'
 import type { DashState } from './lib/dash'
 import { agentFor, type AgentId } from './lib/agents'
@@ -67,6 +68,9 @@ export type Blade = {
   mode?: 'reader' | 'live'
   size: 'compact' | 'tall' | 'wide' | 'full'
   hold: 'turn' | 'sticky'
+  /** A live view (a computer's screen, refreshed): later frames replace this
+   *  one in place instead of bringing it to the front again each time. */
+  live?: boolean
 }
 
 export type Turn = {
@@ -237,6 +241,9 @@ type State = {
   activeTool: string | null
   error: string | null
   connected: string[]
+  /** The start-up checks shown during boot, and whether they have settled. */
+  checks: Check[]
+  checksDone: boolean
   /** Name of the speech-synthesis voice in use, shown in the HUD. */
   voice: string
   /** Whether the camera is on and hands are being tracked. Store-backed rather
@@ -285,6 +292,7 @@ type State = {
   setActiveTool: (t: string | null) => void
   setError: (e: string | null) => void
   setConnected: (c: string[]) => void
+  setChecks: (items: Check[], done: boolean) => void
   pushTurn: (t: Turn) => void
   appendToLastTurn: (text: string) => void
 
@@ -305,6 +313,8 @@ export const useStore = create<State>((set) => ({
   activeTool: null,
   error: null,
   connected: [],
+  checks: [],
+  checksDone: false,
   voice: '',
   gestures: false,
   looking: null,
@@ -354,6 +364,12 @@ export const useStore = create<State>((set) => ({
    */
   pushBlade: (blade) =>
     set((s) => {
+      // The next frame of a live view: swap the picture where it is. Pulling
+      // it to the front every second would take the screen off whatever the
+      // user had opened since.
+      if (blade.live && s.blades.some((b) => b.id === blade.id)) {
+        return { blades: s.blades.map((b) => (b.id === blade.id ? blade : b)) }
+      }
       const next = [...s.blades.filter((b) => b.id !== blade.id), blade].slice(-6)
       // A new blade comes to the front. Leaving the old focus in place would
       // open something the user asked for and then hide it behind what they
@@ -391,6 +407,7 @@ export const useStore = create<State>((set) => ({
     }),
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
+  setChecks: (checks, checksDone) => set({ checks, checksDone }),
   pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
   appendToLastTurn: (text) =>
     set((s) => {
