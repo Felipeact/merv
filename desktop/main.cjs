@@ -47,6 +47,7 @@ const path = require('node:path')
 const { makeUpdates } = require('./updates.cjs')
 const core = require('./core.cjs')
 const { makeDevice } = require('./device.cjs')
+const { makeOverlay } = require('./overlay.cjs')
 
 const ROOT = app.getAppPath()
 const DIST = path.join(ROOT, 'dist')
@@ -178,7 +179,13 @@ ipcMain.handle('update:install', async (event) => {
  * This computer's apps, for the brain wherever it runs (desktop/device.cjs,
  * bridge/devices.mjs). Checked by exact origin, not prefix: these open things.
  */
-const device = makeDevice(shell)
+// The pointer needs the app ready (it opens a window), so it is made on
+// first use, which is always after start-up.
+let overlay = null
+const device = makeDevice(shell, {
+  point: (at, label) => (overlay ??= makeOverlay()).point(at, label),
+  startButton: () => (overlay ??= makeOverlay()).startButton(),
+})
 const exactlyOurPage = (event) => {
   try {
     return Boolean(origin) && new URL(String(event.senderFrame?.url ?? '')).origin === new URL(origin).origin

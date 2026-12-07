@@ -159,6 +159,8 @@ public static class MervWin {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 }
 '@
 $p = Get-Process chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -173,6 +175,12 @@ $fg = [MervWin]::GetForegroundWindow()
 $fp = 0
 [void][MervWin]::GetWindowThreadProcessId($fg, [ref]$fp)
 if ((Get-Process -Id $fp).ProcessName -ne 'chrome') { exit 3 }
+# Where Chrome is, so MERV's pointer can go to its address bar first.
+$r = New-Object MervWin+RECT
+[void][MervWin]::GetWindowRect($h, [ref]$r)
+[Console]::Out.WriteLine("RECT $($r.Left) $($r.Top) $($r.Right) $($r.Bottom)")
+[Console]::Out.Flush()
+Start-Sleep -Milliseconds 700
 $keys = [regex]::Replace($env:MERV_URL, '[+^%~(){}\[\]]', '{$0}')
 $sh.SendKeys('^l'); Start-Sleep -Milliseconds 120
 $sh.SendKeys($keys); Start-Sleep -Milliseconds 60
@@ -180,17 +188,32 @@ $sh.SendKeys('{ENTER}')
 exit 0
 `
 
-/** Same tab in the Chrome that is open. Resolves true if it did it. */
-function chromeSameTab(href) {
+/** Same tab in the Chrome that is open. Resolves true if it did it.
+ *  `onWindow` gets Chrome's window rectangle just before the typing. */
+function chromeSameTab(href, onWindow = () => {}) {
   return new Promise((resolve) => {
     if (PLATFORM === 'win32') {
-      execFile(
+      const child = spawn(
         'powershell.exe',
         // Encoded, so the script's own quotes survive the command line intact.
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(WIN_SAME_TAB, 'utf16le').toString('base64')],
-        { windowsHide: true, timeout: 10_000, env: { ...process.env, MERV_URL: href } },
-        (err) => resolve(!err),
+        { windowsHide: true, env: { ...process.env, MERV_URL: href } },
       )
+      const timer = setTimeout(() => child.kill(), 10_000)
+      let out = ''
+      child.stdout.on('data', (d) => {
+        out += d
+        const m = /RECT (-?\d+) (-?\d+) (-?\d+) (-?\d+)/.exec(out)
+        if (m) {
+          onWindow({ left: +m[1], top: +m[2], right: +m[3], bottom: +m[4] })
+          out = ''
+        }
+      })
+      child.on('error', () => resolve(false))
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        resolve(code === 0)
+      })
     } else if (PLATFORM === 'darwin') {
       // Chrome's own scripting: no keystrokes. The address is passed as an
       // argument, not written into the script.
@@ -229,11 +252,15 @@ const winStart = (name) =>
     .unref()
 
 /** The ops the Core may ask for. `shell` is Electron's, passed in. */
-function makeDevice(shell) {
+function makeDevice(shell, overlay = null) {
+  const show = (at, label) => void overlay?.point(at, label)
+  const atStart = () => overlay?.startButton() ?? null
+
   async function openApp({ name }) {
     const wanted = String(name ?? '').trim().slice(0, 120)
     if (!wanted) return { error: 'Say which app.' }
     const app = bestMatch(installedApps(), wanted)
+    show(atStart(), `Opening ${app?.name ?? wanted}`)
     if (app) {
       if (PLATFORM === 'linux') detached('gtk-launch', [path.basename(app.target, '.desktop')])
       else {
@@ -267,7 +294,13 @@ function makeDevice(shell) {
     if (String(browser ?? '').toLowerCase().includes('chrome')) {
       // In the tab already showing, unless a new one was asked for. Falls
       // through to a new tab when Chrome is not open or would not come forward.
-      if (tab !== 'new' && (await chromeSameTab(href))) return { text: `Went to ${u.host} in Chrome.` }
+      const label = `Going to ${u.host.replace(/^www\./, '')}`
+      if (PLATFORM !== 'win32') show(null, label)
+      const sameTab =
+        tab !== 'new' &&
+        (await chromeSameTab(href, (w) => show({ x: w.left + Math.min(320, (w.right - w.left) / 3), y: w.top + 52 }, label)))
+      if (sameTab) return { text: `Went to ${u.host} in Chrome.` }
+      if (PLATFORM === 'win32') show(null, `Opening ${u.host.replace(/^www\./, '')} in a new tab`)
       if (PLATFORM === 'win32') {
         const exe = windowsChrome()
         if (!exe) return { error: 'Google Chrome is not installed on this computer.' }
@@ -276,6 +309,7 @@ function makeDevice(shell) {
       else detached('google-chrome', [href])
       return { text: `Opened ${u.host} in Chrome.` }
     }
+    show(null, `Opening ${u.host.replace(/^www\./, '')}`)
     await shell.openExternal(href)
     return { text: `Opened ${u.host} in the default browser.` }
   }
@@ -308,6 +342,7 @@ function makeDevice(shell) {
   async function closeApp({ name }) {
     const wanted = String(name ?? '').trim()
     if (!/^[\w .+-]{1,80}$/.test(wanted)) return { error: 'Say the app by its name.' }
+    show(null, `Closing ${wanted}`)
     if (PLATFORM === 'win32') {
       // Politely: the same as clicking its close button, so unsaved work asks.
       const proc = wanted.replace(/\.exe$/i, '').replace(/ /g, '')
