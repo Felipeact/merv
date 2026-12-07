@@ -53,6 +53,7 @@ import { makeAudit, makeSessions } from './device-security.mjs'
 import { makeNetwork } from './remote-inventory.mjs'
 import { makeRemoteAccess } from './remote-access.mjs'
 import { makeRemoteDesktop } from './remote-desktop.mjs'
+import { makeNetworkHttp } from './network-http.mjs'
 import { networkServer } from './network-tools.mjs'
 import {
   builtinTools,
@@ -314,6 +315,15 @@ const REMOTE = makeRemoteAccess({ network: NETWORK, sessions: SESSIONS, audit: A
 // (bridge/remote-desktop.mjs): screenshots, live view, and with actions on,
 // mouse and keyboard.
 const REMOTE_DESKTOP = makeRemoteDesktop({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
+// The dashboard's Network & Devices page (bridge/network-http.mjs).
+const handleNetwork = makeNetworkHttp({
+  network: NETWORK,
+  access: REMOTE,
+  desktop: REMOTE_DESKTOP,
+  sessions: SESSIONS,
+  audit: AUDIT,
+  allowWrites: ALLOW_WRITES,
+})
 // Keep the inventory fresh in the background on the Core, where it matters.
 if (!DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)) NETWORK.start()
 const networkTools = (opts = {}) =>
@@ -1004,6 +1014,9 @@ const handleRequest = async (req, res) => {
       return send(500, { error: String(err?.message ?? err) })
     }
   }
+
+  // The Network & Devices page: the same inventory and sessions as merv_network.
+  if (!DISABLED.has('network') && (await handleNetwork(req, res, cors))) return
 
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
   if (

@@ -14,7 +14,7 @@ function useAct() {
   return (p: Promise<unknown>) => p.catch((e: Error) => setError(e.message))
 }
 
-function Page({ title, sub, children, actions }: { title: string; sub?: string; children: React.ReactNode; actions?: React.ReactNode }) {
+export function Page({ title, sub, children, actions }: { title: string; sub?: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
     <div className="page">
       <header className="page-head">

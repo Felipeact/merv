@@ -93,6 +93,13 @@ MERV Core can manage computers that don't run MERV, through services they alread
 - "Connect to the server" / "disconnect": an SSH session that later commands reuse. It closes itself after 15 minutes idle.
 - "Send me a screenshot of the office PC" / "show me what the office PC is doing": its screen over RDP or VNC. The live view is a real remote-desktop stream in a window on your screen, not refreshed pictures. With `merv-core actions on` you can use it with your own mouse and keyboard, and MERV can click and type in it ("open Notepad on the office PC and write…"). He looks at the screen before each step.
 
+The dashboard's **Network & Devices** page shows the same list:
+- what each device is and how it was found;
+- which services answer;
+- what MERV can and cannot do with it.
+
+From there you can check a device, read its metrics, open an SSH session or its remote desktop (watch only unless actions are on), and disconnect. The page also shows the open sessions and the audit log. It cannot enroll anything; for a device that isn't enrolled, it shows the `merv-core enroll` command to run on the Core.
+
 **Only computers you enroll**, on the Core, can be reached:
 
 ```bash

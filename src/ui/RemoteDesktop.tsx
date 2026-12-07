@@ -81,6 +81,13 @@ export const RemoteDesktop = memo(function RemoteDesktop({ ticket, control }: { 
         }
         keyboard.onkeyup = (keysym: number) => client.sendKeyEvent(0, keysym)
         undo.push(() => keyboard.reset())
+        // Keys typed here are for the remote computer, not for MERV's own
+        // shortcuts (F, D, X, … are window listeners): keep them in here.
+        const keep = (e: KeyboardEvent) => e.stopPropagation()
+        for (const t of ['keydown', 'keyup', 'keypress'] as const) box.addEventListener(t, keep)
+        undo.push(() => {
+          for (const t of ['keydown', 'keyup', 'keypress'] as const) box.removeEventListener(t, keep)
+        })
       }
 
       const r = box.getBoundingClientRect()

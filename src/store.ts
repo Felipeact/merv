@@ -16,6 +16,7 @@ export type View =
   | 'knowledge'
   | 'tools'
   | 'workflows'
+  | 'network'
   | 'intel'
 
 export type Phase =

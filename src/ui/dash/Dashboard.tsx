@@ -6,6 +6,7 @@ import { useWeather } from '../../lib/weather'
 import { Icon } from './Icon'
 import { LiveWave, Modal, phaseWords, useNow } from './common'
 import { CommandCenter, briefing } from './CommandCenter'
+import { NetworkView } from './NetworkView'
 import { AgentsView, CalendarView, ConversationsView, IntelView, KnowledgeView, MemoryView, TasksView, ToolsView, WorkflowsView } from './Views'
 
 const OPERATOR = String(import.meta.env.VITE_OPERATOR_NAME ?? '').trim() || 'Operator'
@@ -22,6 +23,7 @@ const NAV: { view: View; icon: string; label: string }[] = [
   { view: 'knowledge', icon: 'network', label: 'Knowledge Base' },
   { view: 'tools', icon: 'wrench', label: 'Tools & Skills' },
   { view: 'workflows', icon: 'flow', label: 'Workflows' },
+  { view: 'network', icon: 'devices', label: 'Network & Devices' },
 ]
 
 /* ------------------------------------------------------------------ sidebar */
@@ -291,6 +293,7 @@ export function Dashboard() {
     knowledge: <KnowledgeView />,
     tools: <ToolsView />,
     workflows: <WorkflowsView />,
+    network: <NetworkView />,
     intel: <IntelView />,
   }[view]
   return (
