@@ -203,9 +203,12 @@ function dispatch(ws: WebSocket) {
       // app (bridge/devices.mjs → desktop/device.cjs). Always answered.
       const id = msg.id
       const op = String(msg.op ?? '')
-      const run = desktop?.deviceOp
-        ? desktop.deviceOp(op, (msg.args ?? {}) as Record<string, unknown>)
-        : Promise.resolve({ error: 'This screen is not the MERV desktop app.' })
+      const args = (msg.args ?? {}) as Record<string, unknown>
+      const run: Promise<Record<string, unknown>> = !desktop?.deviceOp
+        ? Promise.resolve({ error: 'This screen is not the MERV desktop app.' })
+        : op === 'camera'
+          ? cameraForDevice(args)
+          : desktop.deviceOp(op, args)
       run
         .catch((err: Error) => ({ error: String(err?.message ?? err) }))
         .then((result) => {
@@ -246,6 +249,27 @@ function dispatch(ws: WebSocket) {
       onUi?.(msg.op, (msg.args ?? {}) as Record<string, unknown>)
     }
   })
+}
+
+/**
+ * This computer's camera, asked for from another device ("show me the
+ * office"). Taken by this page with the same code as "MERV, look at this",
+ * so the camera's light comes on and MERV's own on-screen "looking" line
+ * shows; the desktop app also puts a line on the screen, in case MERV's
+ * window is hidden. Never a silent camera.
+ */
+async function cameraForDevice(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!onCapture) return { error: 'The camera is not available on this computer.' }
+  const from = typeof args.from === 'string' && args.from ? ` for ${args.from}` : ''
+  void desktop?.deviceOp?.('notice', { label: `Camera on${from}` })
+  const seconds = Math.max(0, Math.min(10, Number(args.seconds) || 0))
+  const shot = await onCapture({
+    mode: seconds ? 'watch' : 'look',
+    reason: `viewed from another device${from}`,
+    seconds: Math.max(2, seconds || 6),
+    when: 'now',
+  })
+  return shot.error ? { error: shot.error } : { text: 'From the camera.', data: shot.data, mimeType: shot.mimeType }
 }
 
 /**

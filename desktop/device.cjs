@@ -252,7 +252,46 @@ const winStart = (name) =>
     .unref()
 
 /** The ops the Core may ask for. `shell` is Electron's, passed in. */
-function makeDevice(shell, overlay = null) {
+/**
+ * Power, per platform. Shut down and restart wait a minute on Windows, with
+ * Windows' own warning on screen, so whoever is at the computer can save their
+ * work or stop it ("cancel" here, or `shutdown /a`).
+ */
+const POWER = {
+  win32: {
+    shutdown: ['shutdown.exe', ['/s', '/t', '60', '/c', 'MERV: this computer shuts down in one minute. Ask MERV to cancel, or run shutdown /a.']],
+    restart: ['shutdown.exe', ['/r', '/t', '60', '/c', 'MERV: this computer restarts in one minute. Ask MERV to cancel, or run shutdown /a.']],
+    cancel: ['shutdown.exe', ['/a']],
+    sleep: ['rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0']],
+    lock: ['rundll32.exe', ['user32.dll,LockWorkStation']],
+  },
+  darwin: {
+    shutdown: ['osascript', ['-e', 'tell application "System Events" to shut down']],
+    restart: ['osascript', ['-e', 'tell application "System Events" to restart']],
+    sleep: ['pmset', ['sleepnow']],
+    lock: ['pmset', ['displaysleepnow']],
+  },
+  linux: {
+    shutdown: ['systemctl', ['poweroff']],
+    restart: ['systemctl', ['reboot']],
+    sleep: ['systemctl', ['suspend']],
+    lock: ['loginctl', ['lock-session']],
+  },
+}
+const POWER_SAYS = {
+  shutdown: PLATFORM === 'win32' ? 'Shutting down in one minute' : 'Shutting down',
+  restart: PLATFORM === 'win32' ? 'Restarting in one minute' : 'Restarting',
+  cancel: 'Shutdown cancelled',
+  sleep: 'Going to sleep',
+  lock: 'Locked',
+}
+
+/**
+ * @param shell     Electron's shell
+ * @param overlay   MERV's pointer (desktop/overlay.cjs), or null
+ * @param capture   () => Promise<{ data, mimeType }>: the screen, as a JPEG
+ */
+function makeDevice(shell, overlay = null, capture = null) {
   const show = (at, label) => void overlay?.point(at, label)
   const atStart = () => overlay?.startButton() ?? null
 
@@ -362,7 +401,45 @@ function makeDevice(shell, overlay = null) {
     return out === null ? { error: `${wanted} does not seem to be open.` } : { text: `Closed ${wanted}.` }
   }
 
-  const OPS = { open_app: openApp, open_url: openUrl, list_apps: listApps, running_apps: runningApps, close_app: closeApp }
+  /**
+   * What is on the screen. Never silent: whoever is at the computer sees MERV
+   * say he took it, the same as the camera's light.
+   */
+  async function screenshot({ from }) {
+    if (!capture) return { error: 'This MERV app cannot take screenshots. Update it.' }
+    show(null, `Screenshot taken${from ? ` for ${from}` : ''}`)
+    const shot = await capture()
+    return { text: 'Screenshot of the screen.', data: shot.data, mimeType: shot.mimeType }
+  }
+
+  async function power({ action }) {
+    const cmd = POWER[PLATFORM]?.[action]
+    if (!cmd) return { error: `"${action}" is not something MERV can do to this computer.` }
+    show(null, POWER_SAYS[action] ?? action)
+    // A beat for the pointer to be seen before the screen goes.
+    if (action === 'sleep' || action === 'lock') await new Promise((r) => setTimeout(r, 1200))
+    const ok = await run(cmd[0], cmd[1])
+    if (ok === null && action === 'cancel') return { error: 'There was no shutdown to cancel.' }
+    if (ok === null) return { error: `Could not ${action} this computer.` }
+    return { text: `${POWER_SAYS[action]}.` }
+  }
+
+  /** A line on this screen, for things the page does itself (the camera). */
+  async function notice({ label }) {
+    show(null, String(label ?? '').slice(0, 80))
+    return { text: 'shown' }
+  }
+
+  const OPS = {
+    open_app: openApp,
+    open_url: openUrl,
+    list_apps: listApps,
+    running_apps: runningApps,
+    close_app: closeApp,
+    screenshot,
+    power,
+    notice,
+  }
 
   return {
     info: () => ({ name: os.hostname(), platform: PLATFORM }),

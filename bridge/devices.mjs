@@ -84,9 +84,14 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * screen is, if it is one, so "open Chrome" said at the PC opens it there.
  *
  * @param {ReturnType<typeof makeDevices>} devices
- * @param {{ hereId?: () => string | null, allowWrites?: boolean }} [opts]
+ * `show` puts a picture on the screen this conversation is on (a screenshot,
+ * the camera), where there is one; `from` names that screen for the notice on
+ * the computer being looked at.
+ *
+ * @param {ReturnType<typeof makeDevices>} devices
+ * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false } = {}) {
+export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '' } = {}) {
   const computer = z
     .union([z.string(), z.null()])
     .optional()
@@ -104,9 +109,29 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
       )
     }
     try {
-      const r = await d.ask('device-op', { op, args }, 15_000)
+      const r = await d.ask('device-op', { op, args }, op === 'camera' ? 30_000 : 15_000)
       if (r?.error) return refuse(`${d.name}: ${r.error}`)
-      return ok(devices.list().length > 1 ? `${d.name}: ${r?.text ?? 'done'}` : (r?.text ?? 'Done.'))
+      const text = devices.list().length > 1 ? `${d.name}: ${r?.text ?? 'done'}` : (r?.text ?? 'Done.')
+      if (typeof r?.data === 'string' && r.data) {
+        const mimeType = /^image\/(jpeg|png|webp)$/.test(r.mimeType) ? r.mimeType : 'image/jpeg'
+        // On the asker's screen too, not only in front of the model: "send me
+        // a screenshot" means see it, not hear it described.
+        show?.({
+          id: `device-${op}-${Date.now()}`,
+          title: `${d.name} · ${op === 'camera' ? 'camera' : 'screen'}`,
+          kind: 'image',
+          url: `data:${mimeType};base64,${r.data}`,
+          size: 'wide',
+          hold: 'sticky',
+        })
+        return {
+          content: [
+            { type: 'text', text: show ? `${text} It is on the user's screen now.` : text },
+            { type: 'image', data: r.data, mimeType },
+          ],
+        }
+      }
+      return ok(text)
     } catch (err) {
       return refuse(`${d.name} did not answer: ${String(err?.message ?? err)}`)
     }
@@ -167,8 +192,46 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
       async (args) => on(args.computer, 'running_apps', {}),
     ),
   ]
+  tools.push(
+    tool(
+      'screenshot_computer',
+      'Take a screenshot of the user\'s computer and see it ("send me a screenshot of my PC", "what is on ' +
+        'the screen at home"). It is shown on the screen the user is asking from, when there is one. The ' +
+        'person at that computer is told a screenshot was taken.',
+      { computer },
+      async (args) => on(args.computer, 'screenshot', { from }),
+    ),
+    tool(
+      'view_computer_camera',
+      'Look through the camera of one of the user\'s computers ("show me the office", "who is at my desk") — ' +
+        'one picture, or a few seconds watched as a grid. Shown on the screen the user is asking from. The ' +
+        'camera light comes on and the computer says the camera is on: it is never secret.',
+      {
+        computer,
+        seconds: z.union([z.number(), z.null()]).optional().catch(undefined).describe('Watch for this many seconds (2-10) instead of one picture.'),
+      },
+      async (args) => on(args.computer, 'camera', { from, seconds: args.seconds ?? 0 }),
+    ),
+    tool(
+      'lock_computer',
+      'Lock one of the user\'s computers (the sign-in screen comes up).',
+      { computer },
+      async (args) => on(args.computer, 'power', { action: 'lock' }),
+    ),
+  )
+
   if (allowWrites) {
     tools.push(
+      tool(
+        'computer_power',
+        'Shut down, restart or put to sleep one of the user\'s computers, or cancel a shutdown. On Windows ' +
+          'shut down and restart wait a minute with a warning on screen. Say what you are about to do first.',
+        {
+          action: z.enum(['shutdown', 'restart', 'sleep', 'cancel']),
+          computer,
+        },
+        async (args) => on(args.computer, 'power', { action: args.action }),
+      ),
       tool(
         'close_app',
         'Close an app on the user\'s computer, politely, as its close button would (unsaved work still asks).',
@@ -182,7 +245,8 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     name: 'merv_devices',
     version: '1.0.0',
     instructions:
-      'Opens apps and web pages on the user\'s own computers, wherever MERV itself runs. ' +
+      'Opens apps and web pages on the user\'s own computers, wherever MERV itself runs, takes screenshots, ' +
+      'looks through their cameras, locks them, and (with actions on) shuts them down or restarts them. ' +
       '"Open Chrome", "put YouTube on", "open Spotify on the PC" go here. Say briefly what you are opening.',
     alwaysLoad: true,
     tools,

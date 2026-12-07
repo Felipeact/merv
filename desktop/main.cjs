@@ -36,6 +36,8 @@ const {
   powerSaveBlocker,
   session,
   shell,
+  desktopCapturer,
+  screen: displays,
   systemPreferences,
 } = require('electron')
 const { spawn, execFileSync } = require('node:child_process')
@@ -182,10 +184,30 @@ ipcMain.handle('update:install', async (event) => {
 // The pointer needs the app ready (it opens a window), so it is made on
 // first use, which is always after start-up.
 let overlay = null
-const device = makeDevice(shell, {
-  point: (at, label) => (overlay ??= makeOverlay()).point(at, label),
-  startButton: () => (overlay ??= makeOverlay()).startButton(),
-})
+const device = makeDevice(
+  shell,
+  {
+    point: (at, label) => (overlay ??= makeOverlay()).point(at, label),
+    startButton: () => (overlay ??= makeOverlay()).startButton(),
+  },
+  captureScreen,
+)
+
+/** The screen the mouse is on, as a JPEG small enough to send and to read. */
+async function captureScreen() {
+  const display = displays.getDisplayNearestPoint(displays.getCursorScreenPoint())
+  const scale = Math.min(1, 1600 / (display.size.width * display.scaleFactor))
+  const size = {
+    width: Math.round(display.size.width * display.scaleFactor * scale),
+    height: Math.round(display.size.height * display.scaleFactor * scale),
+  }
+  // The pointer's "Screenshot taken" label may be in the picture. Left in on
+  // purpose: it is what the person at this computer saw.
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
+  const source = sources.find((s) => String(s.display_id) === String(display.id)) ?? sources[0]
+  if (!source) throw new Error('no screen to capture')
+  return { data: source.thumbnail.toJPEG(78).toString('base64'), mimeType: 'image/jpeg' }
+}
 const exactlyOurPage = (event) => {
   try {
     return Boolean(origin) && new URL(String(event.senderFrame?.url ?? '')).origin === new URL(origin).origin

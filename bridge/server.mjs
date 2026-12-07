@@ -514,6 +514,10 @@ computer the user is at (or one they name), even though you run elsewhere:
   when they ask for one.
 - Say in a few words what you are opening; do not ask first. If it fails, say
   why in one sentence.
+- "Send me a screenshot", "show me the office camera": screenshot_computer,
+  view_computer_camera. The picture appears on their screen; say in a sentence
+  what is in it. "Lock the PC": lock_computer. Shut down, restart or sleep:
+  computer_power, and say so before you do it.
 
 `
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
@@ -1470,7 +1474,7 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES }) }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone' }) }),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -1841,7 +1845,14 @@ wss.on('connection', (socket, req) => {
         // Apps and pages on the user's own computers (bridge/devices.mjs).
         ...(DISABLED.has('devices')
           ? {}
-          : { merv_devices: devicesServer(DEVICES, { hereId: () => deviceId, allowWrites: ALLOW_WRITES }) }),
+          : {
+              merv_devices: devicesServer(DEVICES, {
+                hereId: () => deviceId,
+                allowWrites: ALLOW_WRITES,
+                show: (blade) => send({ type: 'blade', blade }),
+                from: isPhone ? 'your phone' : 'MERV',
+              }),
+            }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')
