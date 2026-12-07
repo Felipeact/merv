@@ -7,9 +7,10 @@ import { describeMetrics } from './remote-access.mjs'
  * merv_network: the user's devices beyond the ones running MERV.
  *
  * Discovery and inspection are open; acting is not. Only an enrolled computer
- * can be connected to, and only with a service it already runs (SSH today;
- * RDP and VNC when a gateway is set up). Running commands is an action, so
- * remote_terminal exists only when MERV's actions are on.
+ * can be connected to, and only with a service it already runs: SSH for a
+ * terminal, RDP or VNC for its desktop (through guacd on the Core). Running
+ * commands and clicking or typing on a remote desktop are actions, so
+ * remote_terminal and remote_desktop_input exist only when MERV's actions are on.
  */
 
 const ok = (text) => ({ content: [{ type: 'text', text }] })
@@ -73,6 +74,7 @@ export function describeDevice(r, sessions = []) {
   const can = []
   if (c.apps) can.push('open and close apps, screenshots, camera, live view (MERV app)')
   if (c.terminal) can.push(`terminal over SSH${c.terminalVerified ? '' : ' (not yet verified)'}`)
+  if (c.remoteDesktop && !c.apps) can.push(`screenshots, live view and mouse and keyboard over ${r.enrolled.rdp ? 'RDP' : 'VNC'} (remote desktop)`)
   if (c.metrics) can.push('CPU, memory, disk and uptime')
   lines.push(`  MERV can: ${can.length ? can.join('; ') : 'nothing yet'}`)
   if (r.enrolled) {
@@ -81,7 +83,7 @@ export function describeDevice(r, sessions = []) {
       `  Enrolled as ${e.name} → ${e.host}${e.ssh ? `, SSH ${e.ssh.user}@port ${e.ssh.port}` : ''}${e.rdp ? `, RDP port ${e.rdp.port}` : ''}${e.vnc ? `, VNC port ${e.vnc.port}` : ''}` +
         (e.enrolledAt ? ` (since ${e.enrolledAt.slice(0, 10)})` : ''),
     )
-    if (e.rdp || e.vnc) lines.push('  Remote desktop (RDP/VNC) is enrolled but MERV Core has no desktop gateway yet, so it cannot show this screen.')
+    if (e.rdp) lines.push(`  RDP as ${e.rdp.user ?? '(no user)'}${e.rdp.certificate ? ', certificate pinned' : ', NO certificate pinned (enroll again)'}`)
   } else if (!r.mervApp) {
     lines.push(
       r.protocols.length
@@ -97,10 +99,11 @@ export function describeDevice(r, sessions = []) {
 /**
  * @param {{ network: ReturnType<import('./remote-inventory.mjs').makeNetwork>,
  *   access: ReturnType<import('./remote-access.mjs').makeRemoteAccess>,
+ *   desktop?: ReturnType<import('./remote-desktop.mjs').makeRemoteDesktop> | null,
  *   sessions: ReturnType<import('./device-security.mjs').makeSessions>,
  *   allowWrites?: boolean, hereAppId?: () => string | null, who?: string }} deps
  */
-export function networkServer({ network, access, sessions, allowWrites = false, hereAppId = () => null, who = 'MERV' }) {
+export function networkServer({ network, access, desktop = null, sessions, allowWrites = false, hereAppId = () => null, who = 'MERV' }) {
   const computer = z.string().describe('The device, by name, host name or address (see list_computers).')
 
   async function pick(name) {
@@ -171,8 +174,10 @@ export function networkServer({ network, access, sessions, allowWrites = false, 
     tool(
       'connect_remote_computer',
       'Open a remote session with an enrolled computer. protocol "ssh" opens a terminal session that later ' +
-        'commands reuse (faster), closed by disconnect_remote_computer or after the idle timeout. "rdp" and ' +
-        '"vnc" (remote desktop) need a desktop gateway on the Core, which is not set up yet.',
+        'commands reuse (faster). "rdp" or "vnc" opens its remote desktop on the Core, signed in as the ' +
+        'enrolled account (screenshot_computer and live_view_computer then show it, remote_desktop_input ' +
+        'uses it). Leave protocol out for SSH if it has it, else its remote desktop. Closed by ' +
+        'disconnect_remote_computer or after the idle timeout.',
       {
         computer,
         protocol: z.union([z.enum(['ssh', 'rdp', 'vnc']), z.null()]).optional().catch(undefined),
@@ -180,11 +185,15 @@ export function networkServer({ network, access, sessions, allowWrites = false, 
       async (args) => {
         const r = await pick(args.computer)
         if (!r) return notFound(args.computer)
-        const protocol = args.protocol ?? 'ssh'
+        const protocol = args.protocol ?? (r.enrolled?.ssh || !(r.enrolled?.rdp || r.enrolled?.vnc) ? 'ssh' : r.enrolled.rdp ? 'rdp' : 'vnc')
         if (protocol !== 'ssh') {
-          return refuse(
-            `Remote desktop (${protocol.toUpperCase()}) isn't available yet: MERV Core has no desktop gateway set up. ` +
-              (r.mervApp ? `${r.name} has the MERV app open, so screenshot_computer and live_view_computer work for it.` : 'SSH (a terminal) is what works today.'),
+          if (!desktop) return refuse('Remote desktop is turned off on this MERV.')
+          const d = await desktop.start(r, { protocol, identity: who })
+          if (d.error) return refuse(d.error)
+          return ok(
+            `${d.reused ? 'Already connected to' : 'Connected to'} ${r.name}'s remote desktop over ${d.desktop.protocol.toUpperCase()} (session ${d.desktop.session.id}). ` +
+              `screenshot_computer shows it; live_view_computer puts it live on the user's screen. It closes after ${network.config.limits.sessionIdleTimeoutMinutes} minutes idle.` +
+              (d.desktop.warning ? ` Note: ${d.desktop.warning}` : ''),
           )
         }
         const c = await access.connect(r, { identity: who })
@@ -194,13 +203,21 @@ export function networkServer({ network, access, sessions, allowWrites = false, 
     ),
     tool(
       'disconnect_remote_computer',
-      'Close the remote session with a computer.',
+      'Close the remote sessions with a computer: its terminal session and its remote desktop.',
       { computer },
       async (args) => {
         const r = await pick(args.computer)
         if (!r) return notFound(args.computer)
-        const d = await access.disconnect(r)
-        return d.error ? refuse(d.error) : ok(`Disconnected from ${r.name}.`)
+        const closed = []
+        if (sessions.find(r.id, 'ssh')) {
+          const d = await access.disconnect(r)
+          if (!d.error) closed.push('SSH')
+        }
+        if (desktop?.find(r)) {
+          const p = desktop.find(r).protocol.toUpperCase()
+          if (!desktop.stop(r).error) closed.push(`remote desktop (${p})`)
+        }
+        return closed.length ? ok(`Disconnected from ${r.name}: ${closed.join(' and ')}.`) : refuse(`There is no open session with ${r.name}.`)
       },
     ),
     tool(
@@ -267,12 +284,65 @@ export function networkServer({ network, access, sessions, allowWrites = false, 
     )
   }
 
+  if (allowWrites && desktop) {
+    const point = { x: z.number(), y: z.number() }
+    tools.push(
+      tool(
+        'remote_desktop_input',
+        'Use the mouse and keyboard on an enrolled computer\'s remote desktop (RDP/VNC, no MERV app on it): ' +
+          'take a screenshot_computer of it first, then click, type and press keys at positions in THAT ' +
+          'picture\'s pixels. Answers with a new screenshot. Actions run in order: click {x,y,button?,double?}, ' +
+          'move {x,y}, drag {x,y,to_x,to_y}, scroll {direction up|down, amount?, x?, y?}, type {text}, ' +
+          'key {keys: "ctrl+s", "alt+f4", "enter", "win+r"}, wait {ms}. The person at that computer sees ' +
+          'everything happen. Say what you are about to do; for anything destructive, ask first. Never type ' +
+          'passwords the user did not give you for this.',
+        {
+          computer,
+          actions: z
+            .array(
+              z.union([
+                z.object({ type: z.literal('click'), ...point, button: z.enum(['left', 'right', 'middle']).optional(), double: z.boolean().optional() }),
+                z.object({ type: z.literal('move'), ...point }),
+                z.object({ type: z.literal('drag'), ...point, to_x: z.number(), to_y: z.number() }),
+                z.object({ type: z.literal('scroll'), direction: z.enum(['up', 'down']).optional(), amount: z.number().optional(), x: z.number().optional(), y: z.number().optional() }),
+                z.object({ type: z.literal('type'), text: z.string().max(2000) }),
+                z.object({ type: z.literal('key'), keys: z.string().max(60) }),
+                z.object({ type: z.literal('wait'), ms: z.number() }),
+              ]),
+            )
+            .min(1)
+            .max(40),
+        },
+        async (args) => {
+          const r = await pick(args.computer)
+          if (!r) return notFound(args.computer)
+          if (r.mervApp) {
+            return refuse(`${r.name} has the MERV app open: use its own tools (apps, windows) rather than remote input.`)
+          }
+          if (!desktop.find(r)) {
+            const s = await desktop.start(r, { identity: who })
+            if (s.error) return refuse(s.error)
+            return refuse(`Opened ${r.name}'s remote desktop. Take a screenshot_computer of it first, so positions are known.`)
+          }
+          const x = await desktop.input(r, args.actions, { identity: who })
+          if (x.error) return refuse(x.error)
+          return {
+            content: [
+              { type: 'text', text: `Done on ${r.name}. Its screen now (${x.shot.width}×${x.shot.height}):` },
+              { type: 'image', data: x.shot.data.toString('base64'), mimeType: x.shot.mimeType },
+            ],
+          }
+        },
+      ),
+    )
+  }
+
   return createSdkMcpServer({
     name: 'merv_network',
     version: '1.0.0',
     instructions:
       'The user\'s devices on their own networks (LAN, VPN, Tailscale): discovery, inspection, and remote ' +
-      'management of enrolled computers through services they already run (SSH), with no MERV installed on them.',
+      'management of enrolled computers through services they already run (SSH, RDP, VNC), with no MERV installed on them.',
     alwaysLoad: true,
     tools,
   })

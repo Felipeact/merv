@@ -57,7 +57,7 @@ export type Panel = {
 export type Blade = {
   id: string
   title: string
-  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera'
+  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera' | 'desktop'
   /** article / image / video / embed. */
   url?: string
   /** gallery. */
@@ -71,6 +71,8 @@ export type Blade = {
   /** A live view (a computer's screen, refreshed): later frames replace this
    *  one in place instead of bringing it to the front again each time. */
   live?: boolean
+  /** desktop: a remote desktop on MERV Core, joined with a one-time ticket. */
+  desktop?: { ticket: string; control: boolean; protocol?: string }
 }
 
 export type Turn = {

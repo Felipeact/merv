@@ -92,8 +92,17 @@ export function parseComputers(raw) {
         entry.ssh = { user, port: port(c.ssh.port, 22) }
       }
     }
-    if (c?.rdp) entry.rdp = { port: port(c.rdp.port, 3389), user: typeof c.rdp.user === 'string' ? c.rdp.user.slice(0, 64) : null }
-    if (c?.vnc) entry.vnc = { port: port(c.vnc.port, 5900) }
+    const str = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null)
+    if (c?.rdp) {
+      entry.rdp = {
+        port: port(c.rdp.port, 3389),
+        user: str(c.rdp.user, 104),
+        domain: str(c.rdp.domain, 64),
+        // SHA-256 of its TLS certificate, pinned at enrollment.
+        certificate: /^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(c.rdp.certificate ?? '') ? c.rdp.certificate.toUpperCase() : null,
+      }
+    }
+    if (c?.vnc) entry.vnc = { port: port(c.vnc.port, 5900), user: str(c.vnc.user, 64) }
     names.add(normName(name))
     computers.push(entry)
   }
@@ -266,11 +275,10 @@ export function capabilities(r, verified = false) {
     terminal,
     terminalVerified: terminal && verified,
     metrics: Boolean(e?.ssh),
-    // Remote desktop needs an RDP or VNC gateway on the Core (next step);
-    // until one is set up these stay false rather than promise anything.
-    remoteDesktop: false,
-    screenshot: Boolean(r.mervApp),
-    inputControl: false,
+    // Through guacd on the Core: the screen, and (with actions on) mouse and keyboard.
+    remoteDesktop: Boolean(e?.rdp || e?.vnc),
+    screenshot: Boolean(r.mervApp || e?.rdp || e?.vnc),
+    inputControl: Boolean(e?.rdp || e?.vnc),
     apps: Boolean(r.mervApp),
   }
 }

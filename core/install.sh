@@ -8,7 +8,8 @@
 #
 # It is safe to run again: every step checks what is already there. It:
 #   1. installs git and curl, Node.js 22 (into /opt/merv/node, checked against
-#      nodejs.org's published checksums), Tailscale and Claude Code;
+#      nodejs.org's published checksums), Tailscale and Claude Code, and guacd
+#      (loopback only) for the remote desktops of enrolled computers;
 #   2. downloads MERV into /opt/merv/app and builds it;
 #   3. signs the mini PC in to Tailscale and shares MERV on your tailnet only
 #      (`tailscale serve`, never `funnel`: nothing is on the public internet);
@@ -145,6 +146,9 @@ if [ ! -f "$USER_HOME/.merv/ssh/id_ed25519" ]; then
   mkdir -p "$USER_HOME/.merv/ssh" && chmod 700 "$USER_HOME/.merv" "$USER_HOME/.merv/ssh"
   ssh-keygen -q -t ed25519 -N '' -C "merv-core@$(hostname)" -f "$USER_HOME/.merv/ssh/id_ed25519"
 fi
+# Remote desktop (RDP, VNC) of enrolled computers goes through guacd, Apache
+# Guacamole's proxy, installed here listening on 127.0.0.1 only.
+/usr/local/bin/merv-core desktop setup || echo "The remote desktop gateway did not install; merv-core desktop setup to try again."
 
 sudo tee /etc/systemd/system/merv-core.service >/dev/null <<EOF
 [Unit]

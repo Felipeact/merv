@@ -52,6 +52,7 @@ import { loadConfig as loadNetworkConfig } from './network-config.mjs'
 import { makeAudit, makeSessions } from './device-security.mjs'
 import { makeNetwork } from './remote-inventory.mjs'
 import { makeRemoteAccess } from './remote-access.mjs'
+import { makeRemoteDesktop } from './remote-desktop.mjs'
 import { networkServer } from './network-tools.mjs'
 import {
   builtinTools,
@@ -309,12 +310,16 @@ const NETWORK = makeNetwork({
   audit: AUDIT,
 })
 const REMOTE = makeRemoteAccess({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
+// Remote desktop (RDP, VNC) of enrolled computers, through guacd on the Core
+// (bridge/remote-desktop.mjs): screenshots, live view, and with actions on,
+// mouse and keyboard.
+const REMOTE_DESKTOP = makeRemoteDesktop({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
 // Keep the inventory fresh in the background on the Core, where it matters.
 if (!DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)) NETWORK.start()
 const networkTools = (opts = {}) =>
   DISABLED.has('network')
     ? {}
-    : { merv_network: networkServer({ network: NETWORK, access: REMOTE, sessions: SESSIONS, allowWrites: ALLOW_WRITES, ...opts }) }
+    : { merv_network: networkServer({ network: NETWORK, access: REMOTE, desktop: REMOTE_DESKTOP, sessions: SESSIONS, allowWrites: ALLOW_WRITES, ...opts }) }
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -569,8 +574,17 @@ computer the user is at (or one they name), even though you run elsewhere:
   or powershell -Command "…"), get_device_metrics reads CPU, memory, disk and
   uptime, connect_remote_computer / disconnect_remote_computer open and close
   a session. SSH is a terminal, not a screen: it cannot take screenshots.
-  Screenshots, live view and apps need the MERV app on that computer; remote
-  desktop (RDP/VNC) is not set up on the Core yet, so say so rather than try.
+- Enrolled computers with remote desktop (RDP/VNC) and no MERV app: their
+  screen goes through the Core. screenshot_computer and live_view_computer
+  work for them (the live view is a real remote-desktop stream the user can
+  watch, and with actions on, drive). To do something on that screen yourself:
+  screenshot_computer, then remote_desktop_input with positions in THAT
+  picture (click, type, key chords, scroll), which answers with the new screen;
+  look before each step, and stop and say so if something unexpected is on
+  screen. It signs in as the enrolled account, visibly; never type a password
+  the user did not give you for this, and never use it to get around a
+  sign-in, a lock screen or a security prompt. Apps and the camera still need
+  the MERV app.
 - A device you cannot reach over the user's own networks (LAN, VPN,
   Tailscale) cannot be managed just because it is on the internet.
 - Report failures as they are (refused key, changed host identity, offline).
@@ -1389,7 +1403,9 @@ const wss = new WebSocketServer({
   // 403 would look like the bridge simply isn't running.
   verifyClient: ({ origin, req }, done) => {
     const path = (req.url ?? '/').split('?')[0]
-    if (path !== '/' && path !== '/ws') {
+    // /desktop is the live view of a remote desktop (remote-desktop.mjs): the
+    // same checks as the agent socket, plus a one-time ticket checked on connect.
+    if (path !== '/' && path !== '/ws' && !(path === '/desktop' && !DISABLED.has('network'))) {
       console.warn(`[merv] rejected websocket on path ${path}`)
       return done(false, 403, 'Forbidden')
     }
@@ -1533,7 +1549,7 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK }) }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK, desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP }) }),
           ...networkTools({ who: 'a question by voice from the phone' }),
         },
         systemPrompt: [
@@ -1692,6 +1708,17 @@ function localAsked(socket) {
 }
 
 wss.on('connection', (socket, req) => {
+  const reqUrl = new URL(req.url ?? '/', 'http://bridge')
+  if (reqUrl.pathname === '/desktop') {
+    REMOTE_DESKTOP.attachViewer(socket, reqUrl.searchParams.get('ticket') ?? '', {
+      width: Number(reqUrl.searchParams.get('width')) || 1280,
+      height: Number(reqUrl.searchParams.get('height')) || 800,
+    }).catch((err) => {
+      console.warn('[merv] desktop live view failed:', err?.message ?? err)
+      socket.close(1011, '512')
+    })
+    return
+  }
   const isPhone = fromPhone(req)
   if (!isPhone) {
     localSockets.add(socket)
@@ -1915,6 +1942,7 @@ wss.on('connection', (socket, req) => {
                 from: isPhone ? 'your phone' : 'MERV',
                 tailnet: () => readTailnet(),
                 network: DISABLED.has('network') ? null : NETWORK,
+                desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP,
               })),
             }),
         // The rest of their devices: discovery, and SSH to enrolled computers.

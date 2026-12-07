@@ -170,9 +170,9 @@ export function decideTool(name, allowWrites = false) {
     if (server === 'merv_devices') return true
 
     // The user's other devices (bridge/network-tools.mjs). Looking is free;
-    // the one tool that runs commands, remote_terminal, is only built with
-    // writes on, and only reaches computers the administrator enrolled.
-    if (server === 'merv_network') return mcpToolOf(name) === 'remote_terminal' ? allowWrites : true
+    // the tools that act, remote_terminal and remote_desktop_input, are only
+    // built with writes on, and only reach computers the administrator enrolled.
+    if (server === 'merv_network') return ['remote_terminal', 'remote_desktop_input'].includes(mcpToolOf(name)) ? allowWrites : true
 
     // Apple Shortcuts on the phone. Running one can send a message or place a
     // call, so it is an action like any other: allowed with writes, not before.

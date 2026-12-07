@@ -40,6 +40,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     verifyHostKeys: true,
     auditSessions: true,
     allowPublicInternetScanning: false,
+    // VNC has no encryption of its own; off the tailnet it would cross the
+    // network in the clear, so MERV refuses unless this is turned on.
+    allowUnencryptedVnc: false,
   },
   limits: {
     maxConcurrentSessions: 5,
@@ -87,7 +90,7 @@ export function validateConfig(raw) {
   num('discovery', 'intervalSeconds', 15, 3600)
   num('discovery', 'maxSweepHosts', 1, 4096)
   for (const k of ['ssh', 'windowsOpenSSH', 'rdp', 'vnc', 'vpn']) bool('remoteAccess', k)
-  for (const k of ['requireDeviceEnrollment', 'verifyHostKeys', 'auditSessions', 'allowPublicInternetScanning']) bool('security', k)
+  for (const k of ['requireDeviceEnrollment', 'verifyHostKeys', 'auditSessions', 'allowPublicInternetScanning', 'allowUnencryptedVnc']) bool('security', k)
   num('limits', 'maxConcurrentSessions', 1, 50)
   num('limits', 'connectionTimeoutSeconds', 2, 120)
   num('limits', 'sessionIdleTimeoutMinutes', 1, 24 * 60)

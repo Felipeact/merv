@@ -59,6 +59,8 @@ update() {
   root install -m 0755 "$MERV_APP/core/merv-core" /usr/local/bin/merv-core
   # Cores installed before remote management get its settings file.
   [ -f /etc/merv/network-management.json ] || as_root_mc network init >/dev/null || true
+  # ... and the remote desktop gateway, once.
+  command -v guacd >/dev/null 2>&1 || desktop_gateway || echo "Could not install the remote desktop gateway; merv-core desktop setup to try again." 
   root systemctl restart merv-core
   echo "Updated and restarted."
 }
@@ -73,7 +75,49 @@ as_root_mc() {
   root env "MERV_HOME=$MERV_DATA" "PATH=$PATH" node "$(computers_script)" "$@" || rc=$?
   # Anything root wrote under the service user's folder stays the user's.
   [ -d "$MERV_DATA" ] && root chown -R "$MERV_USER": "$MERV_DATA" 2>/dev/null || true
+  # The remote-desktop passwords (encrypted): root's to write, the service's
+  # group's to read, nobody else's.
+  if root test -f /etc/merv/desktop-secrets.json; then
+    root chown "root:$(id -gn "$MERV_USER")" /etc/merv/desktop-secrets.json
+    root chmod 0640 /etc/merv/desktop-secrets.json
+  fi
   return $rc
+}
+
+# Remote desktop goes through guacd (Apache Guacamole's proxy) on this
+# machine, listening on 127.0.0.1 only: MERV speaks to it, nothing else can.
+desktop_gateway() {
+  local pkgs="guacd" p
+  for p in libguac-client-rdp0t64 libguac-client-rdp0; do
+    if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
+  done
+  for p in libguac-client-vnc0t64 libguac-client-vnc0; do
+    if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
+  done
+  # shellcheck disable=SC2086
+  root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
+  if root test -f /etc/default/guacd; then
+    root sed -i -e 's/^LISTEN_ADDRESS=.*/LISTEN_ADDRESS=127.0.0.1/' -e 's/^LISTEN_PORT=.*/LISTEN_PORT=4822/' /etc/default/guacd
+  else
+    printf 'LISTEN_ADDRESS=127.0.0.1\nLISTEN_PORT=4822\nDAEMON_ARGS=\n' | root tee /etc/default/guacd >/dev/null
+  fi
+  root systemctl enable -q guacd
+  root systemctl restart guacd
+}
+
+desktop() {
+  case "${1:-check}" in
+    setup) desktop_gateway && echo "Remote desktop gateway (guacd) installed, listening on 127.0.0.1:4822 only." ;;
+    *)
+      if ! command -v guacd >/dev/null 2>&1; then
+        echo "The remote desktop gateway is not installed: merv-core desktop setup"
+        return 1
+      fi
+      echo "guacd: $(systemctl is-active guacd 2>/dev/null || true), $(ss -Hltn 'sport = :4822' 2>/dev/null | awk '{print $4}' | paste -sd' ' -)"
+      for p in rdp vnc; do
+        if ls /usr/lib/*/libguac-client-$p.so* >/dev/null 2>&1 || ls /usr/lib/libguac-client-$p.so* >/dev/null 2>&1; then echo "  ${p^^}: available"; else echo "  ${p^^}: missing (merv-core desktop setup)"; fi
+      done ;;
+  esac
 }
 as_user_mc() { as_user env "MERV_HOME=$MERV_DATA" node "$(computers_script)" "$@"; }
 
@@ -117,6 +161,8 @@ case "${1:-help}" in
       *) as_user_mc list ;;
     esac ;;
   enroll) as_root_mc enroll "${@:2}" ;;
+  desktop-password) as_root_mc desktop-password "${@:2}" ;;
+  desktop) desktop "${2:-check}" ;;
   unenroll) as_root_mc unenroll "${@:2}" && root systemctl restart merv-core ;;
   ssh-key) as_user_mc ssh-key "${@:2}" ;;
   audit) as_user_mc audit "${2:-30}" ;;
@@ -143,10 +189,13 @@ merv-core — MERV Core on this mini PC
 
   Other computers (no MERV needed on them):
   ssh-key [rotate]          MERV Core's SSH key, and how to authorize it on a computer
-  enroll NAME HOST --platform windows|linux|mac --ssh USER [--ssh-port N]
-         [--rdp [PORT]] [--vnc [PORT]] [--network LABEL] [--no-commands] [--yes]
-                            let MERV manage a computer (checks and pins its host key)
-  unenroll NAME             stop managing it
+  enroll NAME HOST --platform windows|linux|mac [--ssh USER] [--ssh-port N]
+         [--rdp [PORT] --rdp-user USER] [--vnc [PORT]] [--network LABEL] [--no-commands] [--yes]
+                            let MERV manage a computer (checks and pins its SSH host key and
+                            RDP certificate; asks for the remote-desktop password, stored encrypted)
+  desktop-password NAME rdp|vnc   change a stored remote-desktop password
+  desktop [check|setup]     the remote desktop gateway (guacd, on 127.0.0.1 only)
+  unenroll NAME             stop managing it (and forget its keys and passwords)
   computers [test NAME]     the enrolled computers / check MERV can sign in
   network [check|init|edit] the network settings (/etc/merv/network-management.json)
   audit [N]                 the last N remote-access events

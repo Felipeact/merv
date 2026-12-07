@@ -3,11 +3,15 @@
  * The administrator's side of remote management, behind `merv-core`:
  *
  *   computers                       the enrolled computers
- *   enroll NAME HOST --platform P   enroll one (checks and pins its SSH host key)
- *     [--ssh USER] [--ssh-port N] [--rdp [PORT]] [--vnc [PORT]]
+ *   enroll NAME HOST --platform P   enroll one (checks and pins its SSH host key
+ *     [--ssh USER] [--ssh-port N]     and its RDP certificate; asks for the desktop
+ *     [--rdp [PORT]] [--rdp-user U]   password, stored encrypted, never shown)
+ *     [--vnc [PORT]] [--vnc-user U]
  *     [--network LABEL] [--no-commands] [--yes]
- *   unenroll NAME                   remove it and its pinned keys
- *   test NAME                       sign in once with MERV's key (as the service user)
+ *   desktop-password NAME rdp|vnc   change a stored remote-desktop password
+ *   unenroll NAME                   remove it, its pinned keys and its passwords
+ *   test NAME                       sign in once (SSH with MERV's key, and its remote
+ *                                   desktop), as the service user
  *   ssh-key [rotate]                MERV Core's public key, made if missing
  *   audit [N]                       the last N audit events
  *   network check | init            check the settings file / write the defaults
@@ -26,6 +30,8 @@ import { DEFAULT_CONFIG, NETWORK_CONFIG_PATH, loadConfig, isManagedAddress } fro
 import { PATHS, makeAudit, makeSessions, vetHost } from '../bridge/device-security.mjs'
 import { loadComputers, makeNetwork, normName, parseComputers } from '../bridge/remote-inventory.mjs'
 import { hostAlias, makeRemoteAccess } from '../bridge/remote-access.mjs'
+import { makeRemoteDesktop, normFingerprint, rdpCertificate } from '../bridge/remote-desktop.mjs'
+import { removeDesktopSecrets, storeDesktopSecret } from '../bridge/desktop-secrets.mjs'
 
 const [cmd, ...rest] = process.argv.slice(2)
 const die = (msg) => {
@@ -44,7 +50,7 @@ function flags(args) {
     }
     const key = a.slice(2)
     const next = args[i + 1]
-    if (['no-commands', 'yes'].includes(key)) f[key] = true
+    if (['no-commands', 'yes', 'password-stdin'].includes(key)) f[key] = true
     else if (['rdp', 'vnc'].includes(key)) {
       if (next && /^\d+$/.test(next)) {
         f[key] = Number(next)
@@ -81,6 +87,75 @@ async function ask(question) {
   const a = await rl.question(question)
   rl.close()
   return a.trim().toLowerCase()
+}
+
+/**
+ * A password, typed without echo. From a pipe (--password-stdin, or no
+ * terminal), the first line of input.
+ */
+function askHidden(question) {
+  return new Promise((resolve) => {
+    const stdin = process.stdin
+    if (!stdin.isTTY) {
+      const rl = createInterface({ input: stdin })
+      let got = null
+      rl.once('line', (l) => {
+        got = l
+        rl.close()
+      })
+      rl.once('close', () => resolve(got ?? ''))
+      return
+    }
+    process.stdout.write(question)
+    stdin.setRawMode(true)
+    stdin.resume()
+    stdin.setEncoding('utf8')
+    let s = ''
+    const done = () => {
+      stdin.off('data', on)
+      stdin.setRawMode(false)
+      stdin.pause()
+      process.stdout.write('\n')
+      resolve(s)
+    }
+    const on = (chunk) => {
+      for (const c of chunk) {
+        if (c === '\r' || c === '\n') return done()
+        if (c === '\u0003') {
+          stdin.setRawMode(false)
+          process.stdout.write('\n')
+          process.exit(130)
+        }
+        if (c === '\u007f' || c === '\b') s = s.slice(0, -1)
+        else s += c
+      }
+    }
+    stdin.on('data', on)
+  })
+}
+
+async function askPassword(what, { allowEmpty = false } = {}) {
+  for (let i = 0; i < 3; i++) {
+    const a = await askHidden(`${what}: `)
+    if (!process.stdin.isTTY) return a
+    if (!a && allowEmpty) return ''
+    if (!a) {
+      console.log('  (empty; try again)')
+      continue
+    }
+    const b = await askHidden('Again, to be sure: ')
+    if (a === b) return a
+    console.log("  They don't match; try again.")
+  }
+  die('No password set.')
+}
+
+/** How to read an RDP certificate's fingerprint on the computer itself. */
+function rdpFingerprintHelp(platform) {
+  return platform === 'windows'
+    ? "  (PowerShell)  $c = Get-ChildItem 'Cert:\\LocalMachine\\Remote Desktop' | Select -First 1; " +
+        "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-',':'"
+    : '  (xrdp)  openssl x509 -in /etc/xrdp/cert.pem -noout -fingerprint -sha256'
 }
 
 function publicKeyText() {
@@ -124,9 +199,14 @@ function keyInstructions(platform) {
 async function enroll(args) {
   const { pos, f } = flags(args)
   const [name, host] = pos
-  if (!name || !host) die('Usage: merv-core enroll NAME HOST --platform windows|linux|mac [--ssh USER] [--ssh-port 22] [--rdp [PORT]] [--vnc [PORT]] [--network LABEL] [--no-commands] [--yes]')
+  if (!name || !host) {
+    die('Usage: merv-core enroll NAME HOST --platform windows|linux|mac [--ssh USER] [--ssh-port 22] [--rdp [PORT] --rdp-user USER] [--vnc [PORT]] [--network LABEL] [--no-commands] [--yes]')
+  }
   if (!f.platform) die('Say which OS it runs: --platform windows, linux or mac.')
-  if (!f.ssh && !f.rdp && !f.vnc) die('Say how MERV reaches it: --ssh USER (a terminal), and/or --rdp / --vnc (remote desktop, coming next).')
+  if (f['rdp-user'] && !f.rdp) f.rdp = true
+  if (f['vnc-user'] && !f.vnc) f.vnc = true
+  if (!f.ssh && !f.rdp && !f.vnc) die('Say how MERV reaches it: --ssh USER (a terminal), and/or --rdp --rdp-user USER / --vnc (remote desktop).')
+  if (f.rdp && !f['rdp-user']) die('RDP signs in as an account on that computer: add --rdp-user USER (or DOMAIN\\USER).')
 
   const entry = {
     name,
@@ -137,8 +217,8 @@ async function enroll(args) {
     enrolledBy: process.env.SUDO_USER || process.env.USER || 'administrator',
     allowCommands: !f['no-commands'],
     ...(f.ssh ? { ssh: { user: f.ssh, port: Number(f['ssh-port'] ?? 22) } } : {}),
-    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp } } : {}),
-    ...(f.vnc ? { vnc: { port: f.vnc === true ? 5900 : f.vnc } } : {}),
+    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp, user: f['rdp-user'], ...(f['rdp-domain'] ? { domain: f['rdp-domain'] } : {}) } } : {}),
+    ...(f.vnc ? { vnc: { port: f.vnc === true ? 5900 : f.vnc, ...(f['vnc-user'] ? { user: f['vnc-user'] } : {}) } } : {}),
   }
   const checked = parseComputers([entry])
   if (checked.problems.length) die(checked.problems.join('\n'))
@@ -166,18 +246,31 @@ async function enroll(args) {
           ? '  (admin PowerShell)  Get-ChildItem C:\\ProgramData\\ssh\\ssh_host_*_key.pub | % { ssh-keygen -lf $_ }'
           : '  for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done'),
     )
-    if (!f.yes) {
-      const a = await ask('\nDo they match, and enroll it? [y/N] ')
-      if (a !== 'y' && a !== 'yes') die('Not enrolled.')
-    }
     const alias = hostAlias(name)
     pinned = keys.map((l) => {
       const [, type, key] = l.split(/\s+/)
       return `${alias} ${type} ${key}`
     })
-  } else if (!f.yes) {
-    const a = await ask(`Enroll ${name} at ${host}? [y/N] `)
+  }
+  if (entry.rdp) {
+    const cert = await rdpCertificate(v.address, entry.rdp.port)
+    if (cert.error) die(`Could not read ${name}'s RDP certificate at ${v.address}:${entry.rdp.port}: ${cert.error}. Turn on Remote Desktop and try again.`)
+    entry.rdp.certificate = normFingerprint(cert.fingerprint)
+    console.log(`\nIts RDP certificate (${cert.subject ?? 'no name'}, valid to ${cert.validTo ?? '?'}), SHA-256:\n  ${entry.rdp.certificate}`)
+    console.log(`\nTo be sure this is really ${name}, compare with what it says itself:\n${rdpFingerprintHelp(f.platform)}`)
+  }
+  if (entry.vnc) {
+    console.log('\nVNC has no identity to check and no encryption of its own: MERV only uses it over Tailscale')
+    console.log("(or wherever the network settings' security.allowUnencryptedVnc allows).")
+  }
+  if (!f.yes) {
+    const a = await ask(pinned.length || entry.rdp ? '\nDo they match, and enroll it? [y/N] ' : `Enroll ${name} at ${host}? [y/N] `)
     if (a !== 'y' && a !== 'yes') die('Not enrolled.')
+  }
+  if (entry.rdp) storeDesktopSecret(name, 'rdp', await askPassword(`Password of ${entry.rdp.user} on ${name} (for RDP)`))
+  if (entry.vnc) {
+    const pw = await askPassword(`VNC password of ${name} (empty for none)`, { allowEmpty: true })
+    storeDesktopSecret(name, 'vnc', pw || null)
   }
 
   // known_hosts: this alias's lines replaced.
@@ -202,7 +295,10 @@ async function enroll(args) {
     console.log(keyInstructions(f.platform))
     console.log(`\nThen check it: merv-core computers test ${name}`)
   }
-  if (entry.rdp || entry.vnc) console.log('\nRemote desktop is recorded; MERV will use it once the desktop gateway is set up on the Core.')
+  if (entry.rdp || entry.vnc) {
+    console.log(`\nIts ${entry.rdp ? 'RDP' : 'VNC'} password is stored encrypted on the Core (never in computers.json).`)
+    console.log(`Check it: merv-core computers test ${name}`)
+  }
 }
 
 function unenroll(args) {
@@ -218,8 +314,9 @@ function unenroll(args) {
     const known = readFileSync(PATHS.knownHosts, 'utf8')
     writeAtomic(PATHS.knownHosts, known.split('\n').filter((l) => l && l.split(/\s+/)[0] !== alias).join('\n') + '\n', 0o644)
   } catch {}
+  removeDesktopSecrets(name)
   makeAudit().log('unenrollment', { device: name, by: process.env.SUDO_USER || process.env.USER })
-  console.log(`${name} is no longer enrolled, and its pinned keys are gone.`)
+  console.log(`${name} is no longer enrolled, and its pinned keys and stored passwords are gone.`)
   console.log("To revoke MERV's key on it too, delete MERV Core's line from its authorized_keys.")
 }
 
@@ -227,7 +324,7 @@ function list() {
   const { computers, problems } = loadComputers()
   if (!computers.length) console.log('No computers enrolled. merv-core enroll NAME HOST --platform … --ssh USER')
   for (const c of computers) {
-    const via = [c.ssh && `SSH ${c.ssh.user}@${c.ssh.port}`, c.rdp && `RDP ${c.rdp.port}`, c.vnc && `VNC ${c.vnc.port}`].filter(Boolean).join(', ')
+    const via = [c.ssh && `SSH ${c.ssh.user}@${c.ssh.port}`, c.rdp && `RDP ${c.rdp.user ?? '?'}@${c.rdp.port}`, c.vnc && `VNC ${c.vnc.port}`].filter(Boolean).join(', ')
     console.log(`  ${c.name.padEnd(20)} ${c.host.padEnd(28)} ${String(c.platform).padEnd(8)} ${via}${c.allowCommands ? '' : ' (no commands)'}`)
   }
   for (const p of problems) console.log(`  ! ${p}`)
@@ -243,13 +340,46 @@ async function test(args) {
   await network.refresh()
   const r = network.find(name)
   if (!r) die(`${name} is not enrolled.`)
-  const access = makeRemoteAccess({ network, sessions, audit, config })
-  const v = await access.verify(r)
+  let failed = false
+  if (r.enrolled.ssh) {
+    const access = makeRemoteAccess({ network, sessions, audit, config })
+    const v = await access.verify(r)
+    if (v.error) {
+      failed = true
+      console.log(`${name} over SSH: ${v.error}`)
+    } else {
+      const m = await access.metrics(r)
+      console.log(`${name} over SSH: MERV signed in with its key, and the host identity matched.`)
+      if (!m.error) console.log(`  ${m.metrics.os ?? ''} — ${m.metrics.host ?? ''}`)
+    }
+  }
+  if (r.enrolled.rdp || r.enrolled.vnc) {
+    const desktop = makeRemoteDesktop({ network, sessions, audit, config })
+    const s = await desktop.screenshot(r, { identity: 'merv-core computers test' })
+    desktop.stopAll()
+    const p = (r.enrolled.rdp ? 'RDP' : 'VNC')
+    if (s.error) {
+      failed = true
+      console.log(`${name} remote desktop (${p}): ${s.error}`)
+    } else {
+      console.log(`${name} remote desktop (${p}): signed in${r.enrolled.rdp ? ', certificate matched' : ''}; the screen is ${s.shot.sourceWidth}×${s.shot.sourceHeight}.`)
+      if (s.desktop.warning) console.log(`  Note: ${s.desktop.warning}`)
+    }
+  }
   sessions.stop()
-  if (v.error) die(`${name}: ${v.error}`)
-  const m = await access.metrics(r)
-  console.log(`${name}: MERV signed in with its key, and the host identity matched.`)
-  if (!m.error) console.log(`  ${m.metrics.os ?? ''} — ${m.metrics.host ?? ''}`)
+  if (failed) process.exit(1)
+}
+
+async function desktopPassword(args) {
+  const [name, protocol] = args
+  if (!name || !['rdp', 'vnc'].includes(protocol)) die('Usage: merv-core desktop-password NAME rdp|vnc')
+  const c = loadComputers().computers.find((x) => normName(x.name) === normName(name))
+  if (!c) die(`${name} is not enrolled.`)
+  if (!c[protocol]) die(`${c.name} is not enrolled for ${protocol.toUpperCase()}.`)
+  const pw = await askPassword(protocol === 'rdp' ? `New password of ${c.rdp.user} on ${c.name}` : `New VNC password of ${c.name} (empty for none)`, { allowEmpty: protocol === 'vnc' })
+  storeDesktopSecret(c.name, protocol, pw || null)
+  makeAudit().log('credential-change', { device: c.name, protocol, by: process.env.SUDO_USER || process.env.USER })
+  console.log(`Stored, encrypted. Check it: merv-core computers test ${c.name}`)
 }
 
 function sshKey(args) {
@@ -314,6 +444,9 @@ switch (cmd) {
     break
   case 'test':
     await test(rest)
+    break
+  case 'desktop-password':
+    await desktopPassword(rest)
     break
   case 'ssh-key':
     sshKey(rest)

@@ -99,9 +99,12 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * Tailscale network (bridge/tailnet.mjs), or null when Tailscale can't be
  * read; list_computers uses it to show the whole network, not only the
  * computers MERV can act on.
- * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: object | null }} [opts]
+ * With `desktop` (remote-desktop.mjs), a computer enrolled for remote
+ * desktop (RDP or VNC) that has no MERV app still has screenshots and a live
+ * view, through guacd on the Core.
+ * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: object | null, desktop?: object | null }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null } = {}) {
+export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null, desktop = null } = {}) {
   const computer = z
     .union([z.string(), z.null()])
     .optional()
@@ -115,16 +118,55 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
   function elsewhere(wanted, op) {
     const r = network?.find?.(wanted)
     if (!r || r.mervApp) return ''
-    if (r.enrolled?.ssh) {
+    const e = r.enrolled
+    if (e && (e.rdp || e.vnc)) {
+      return ` ${r.name} has no MERV app, but it is enrolled for remote desktop: screenshot_computer and live_view_computer work for it, ` +
+        `and remote_desktop_input clicks and types in it${allowWrites ? '' : ' (with actions on)'}. ${op === 'camera' ? 'Its camera needs the MERV app.' : 'Apps and windows are reached through its screen.'}`
+    }
+    if (e?.ssh) {
       return ` ${r.name} is enrolled for remote management over SSH (a terminal: remote_terminal, get_device_metrics), ` +
-        `but ${op === 'screenshot' || op === 'camera' ? 'pictures of its screen need' : 'this needs'} the MERV app on it, or remote desktop, which is not set up yet.`
+        `but ${op === 'screenshot' || op === 'camera' ? 'pictures of its screen need' : 'this needs'} the MERV app on it, or remote desktop (enroll it with --rdp or --vnc).`
     }
     return ` ${r.name} is on the network, but MERV can't control it: it has no MERV app and is not enrolled.`
+  }
+
+  /** An enrolled computer reached by remote desktop instead of a MERV app, or null. */
+  async function viaDesktop(wanted) {
+    if (!desktop || !network || !wanted) return null
+    try {
+      await network.current()
+    } catch {}
+    const r = network.find(wanted)
+    return r && !r.mervApp && (r.enrolled?.rdp || r.enrolled?.vnc) ? r : null
+  }
+
+  async function desktopScreenshot(r) {
+    const s = await desktop.screenshot(r, { identity: from || 'MERV' })
+    if (s.error) return refuse(s.error)
+    const data = s.shot.data.toString('base64')
+    show?.({ id: `device-screenshot-${Date.now()}`, title: `${r.name} · screen`, kind: 'image', url: `data:${s.shot.mimeType};base64,${data}`, size: 'wide', hold: 'sticky' })
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `${r.name}'s screen, through its remote desktop (${s.desktop.protocol.toUpperCase()}, session ${s.desktop.session.id}). ` +
+            `This picture is ${s.shot.width}×${s.shot.height}; remote_desktop_input takes positions in it.` +
+            (s.desktop.warning ? ` Note: ${s.desktop.warning}` : '') +
+            (show ? " It is on the user's screen now." : ''),
+        },
+        { type: 'image', data, mimeType: s.shot.mimeType },
+      ],
+    }
   }
 
   /** Run one op on the chosen computer and turn the answer into a tool result. */
   async function on(wanted, op, args) {
     const d = devices.pick(wanted, hereId())
+    if (!d && op === 'screenshot') {
+      const r = await viaDesktop(wanted)
+      if (r) return desktopScreenshot(r)
+    }
     if (!d) {
       return refuse(
         wanted
@@ -171,15 +213,55 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
   let live = null
   function stopLive(why = '') {
     if (!live) return
+    if (live.desktop) {
+      // The browser's view closes with its socket; the desktop session stays
+      // until disconnect_remote_computer or the idle timeout.
+      for (const v of [...(desktop.find(live.desktop)?.viewers ?? [])]) v.close(why || 'stopped')
+      live = null
+      return
+    }
     clearTimeout(live.timer)
     const { blade, name } = live
     live = null
     if (why && show) show({ ...blade, title: `${name} · live view ended (${why})` })
   }
 
+  /**
+   * A real remote-desktop view, not refreshed screenshots: the user's browser
+   * joins the Core's RDP/VNC connection (guacamole-common-js), watching, and
+   * with actions on, driving it with their own mouse and keyboard.
+   */
+  async function startDesktopLive(r) {
+    stopLive()
+    const s = await desktop.start(r, { identity: from || 'MERV' })
+    if (s.error) return refuse(s.error)
+    const control = allowWrites
+    const ticket = desktop.ticket(r, { control })
+    if (!ticket) return refuse(`The remote desktop of ${r.name} closed before the view could open.`)
+    live = { desktop: r }
+    show({
+      id: `desktop-${r.id}`,
+      title: `${r.name} · remote desktop (${s.desktop.protocol.toUpperCase()})`,
+      kind: 'desktop',
+      size: 'wide',
+      hold: 'sticky',
+      desktop: { ticket, control, protocol: s.desktop.protocol },
+    })
+    return ok(
+      `${r.name}'s remote desktop (${s.desktop.protocol.toUpperCase()}) is open live on the user's screen. ` +
+        (control ? 'They can use it with their own mouse and keyboard. ' : 'They can watch; controlling it needs actions on. ') +
+        `It is an ordinary remote-desktop session, visible on ${r.name} itself, and it closes after ${network.config.limits.sessionIdleTimeoutMinutes} minutes idle or with disconnect_remote_computer.` +
+        (s.desktop.warning ? ` Note: ${s.desktop.warning}` : ''),
+    )
+  }
+
   async function startLive(wanted, minutes) {
     if (!show) return refuse('A live view needs a screen to show it on: ask from the MERV app or the phone page.')
     const d = devices.pick(wanted, hereId())
+    if (!d) {
+      const r = await viaDesktop(wanted)
+      if (r) return startDesktopLive(r)
+    }
     if (!d) return refuse(wanted ? `No connected computer called "${wanted}". ${names(devices)}${elsewhere(wanted, 'screenshot')}` : 'No computer is connected.')
     stopLive()
     const until = Date.now() + Math.min(LIVE_MAX_MS, Math.max(1, Number(minutes) || 2) * 60_000)
