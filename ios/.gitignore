@@ -1,0 +1,5 @@
+MERV.xcodeproj/
+build/
+Payload/
+*.ipa
+xcodebuild.log
