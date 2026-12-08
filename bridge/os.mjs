@@ -219,6 +219,8 @@ const decodeEntities = (s) =>
     .replace(/&quot;/g, '"')
     .replace(/&#x27;|&#39;/g, "'")
     .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/\s+/g, ' ')
     .trim()
 
@@ -280,6 +282,40 @@ function ddgResults(html, linkClass, snippetClass) {
     if (!/^https?:\/\//.test(href) || /duckduckgo\.com\/y\.js/.test(href)) continue
     const sn = new RegExp(`class=["']${snippetClass}["'][^>]*>([\\s\\S]*?)<\\/(?:a|td)>`).exec(block)
     results.push({ title: decodeEntities(a[2]), url: href, snippet: decodeEntities(sn?.[1] ?? '').trim(), image: null })
+  }
+  return results
+}
+
+/**
+ * Result links from a Bing results page. Bing wraps each link in a click
+ * tracker whose `u` parameter is the real address, base64url after "a1".
+ */
+export function bingResults(html) {
+  const results = []
+  for (const block of html.split(/(?=<li class="b_algo")/)) {
+    if (!block.startsWith('<li class="b_algo"')) continue
+    if (results.length >= 12) break
+    const a = /<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block)
+    if (!a) continue
+    let href = a[1].replace(/&amp;/g, '&')
+    const u = /[?&]u=a1([^&]+)/.exec(href)
+    if (u) {
+      try {
+        href = Buffer.from(u[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+      } catch {
+        continue
+      }
+    }
+    if (!/^https?:\/\//.test(href) || /^https?:\/\/(www\.)?bing\.com\//.test(href)) continue
+    const sn = /<p[^>]*>([\s\S]*?)<\/p>/.exec(block)
+    results.push({
+      title: decodeEntities(a[2].replace(/<[^>]+>/g, '')),
+      url: href,
+      // A date or age ("4 days ago ·") leads some snippets; the result list
+      // has no use for it.
+      snippet: decodeEntities(sn?.[1] ?? '').replace(/^[^·]{1,24}·\s*/, '').replace(/\s*Read more$/, '').trim(),
+      image: null,
+    })
   }
   return results
 }
@@ -360,23 +396,25 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
       }
     }
     // DuckDuckGo's HTML page answers 202 (its rate limit) after a few quick
-    // searches, which left MervWeb showing "upstream said 202" in place of
-    // results. Its Lite page is a separate endpoint and usually still answers,
-    // so it is the fallback; a second failure is the one that is reported.
+    // searches, and some networks are turned away from it altogether. Its Lite
+    // page is a separate endpoint, and Bing's results page a third; the first
+    // that returns results wins, and only when all fail is that reported.
     let first
-    for (const [url, link, snip] of [
-      [`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, 'result__a', 'result__snippet'],
-      [`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, 'result-link', 'result-snippet'],
+    for (const [source, url, parse] of [
+      ['DuckDuckGo', `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, (h) => ddgResults(h, 'result__a', 'result__snippet')],
+      ['DuckDuckGo', `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, (h) => ddgResults(h, 'result-link', 'result-snippet')],
+      ['Bing', `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`, bingResults],
     ]) {
       try {
-        const page = await fetchText(url, { timeoutMs: 12_000, maxBytes: 2 * 1024 * 1024 })
-        const results = ddgResults(page.text, link, snip)
-        if (results.length || !first) return { source: 'DuckDuckGo', results }
+        const page = await fetchText(url, { timeoutMs: 12_000, maxBytes: 3 * 1024 * 1024 })
+        const results = parse(page.text)
+        if (results.length) return { source, results }
       } catch (err) {
         first ??= err
       }
     }
-    throw first
+    if (first) throw first
+    return { source: 'DuckDuckGo', results: [] }
   }
 
   async function videos(q) {

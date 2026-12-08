@@ -9,12 +9,32 @@ import type { AppProps } from '../registry'
 
 type Entry = { kind: 'home' } | { kind: 'search'; q: string } | { kind: 'page'; url: string }
 
+/**
+ * A search engine's results page, as MervWeb's own search.
+ *
+ * Google and Bing only draw results with JavaScript, which never runs in a
+ * page shown here, so searching from their own box came back as an error
+ * page. The words are what matter: they go to MervWeb's search instead.
+ */
+function asSearch(url: string): Entry | null {
+  try {
+    const u = new URL(url)
+    const h = u.hostname.replace(/^www\./, '')
+    const engine = /^google\.[a-z.]+$/.test(h) || h === 'bing.com' || /(^|\.)duckduckgo\.com$/.test(h) || /(^|\.)search\.yahoo\.com$/.test(h)
+    const q = (u.searchParams.get('q') ?? u.searchParams.get('p') ?? '').trim()
+    if (engine && q && /^\/(search|html|lite|webhp)?\/?$/.test(u.pathname)) return { kind: 'search', q }
+  } catch {
+    /* not a URL */
+  }
+  return null
+}
+
 /** Words or an address: what the user typed. */
 function toEntry(input: string): Entry {
   const t = input.trim()
   if (!t) return { kind: 'home' }
-  if (/^https?:\/\//i.test(t)) return { kind: 'page', url: t }
-  if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t) && !/\s/.test(t)) return { kind: 'page', url: `https://${t}` }
+  if (/^https?:\/\//i.test(t)) return asSearch(t) ?? { kind: 'page', url: t }
+  if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t) && !/\s/.test(t)) return asSearch(`https://${t}`) ?? { kind: 'page', url: `https://${t}` }
   return { kind: 'search', q: t }
 }
 const label = (e: Entry) => (e.kind === 'page' ? e.url : e.kind === 'search' ? e.q : '')
@@ -84,7 +104,7 @@ export default function WebApp({ arg, rev }: AppProps) {
     const on = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return
       const d = e.data as { merv?: string; url?: string; title?: string }
-      if (d?.merv === 'nav' && typeof d.url === 'string' && /^https?:\/\//i.test(d.url)) go({ kind: 'page', url: d.url })
+      if (d?.merv === 'nav' && typeof d.url === 'string' && /^https?:\/\//i.test(d.url)) go(asSearch(d.url) ?? { kind: 'page', url: d.url })
       if (d?.merv === 'ready') {
         setLoading(false)
         if (typeof d.title === 'string') setTitle(d.title.slice(0, 120))
@@ -188,7 +208,7 @@ export default function WebApp({ arg, rev }: AppProps) {
               </small>
             )}
             {results?.results.map((r, i) => (
-              <button key={r.url + i} className="web-result" onClick={() => go({ kind: 'page', url: r.url })} style={{ animationDelay: `${i * 40}ms` }}>
+              <button key={r.url + i} className="web-result" onClick={() => go(asSearch(r.url) ?? { kind: 'page', url: r.url })} style={{ animationDelay: `${i * 40}ms` }}>
                 {r.image && <img src={os.img(r.image)} alt="" />}
                 <span>
                   <small style={{ ...mono }}>{host(r.url)}</small>
