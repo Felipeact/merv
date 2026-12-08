@@ -40,7 +40,7 @@
     "@fontsource/orbitron": "^5.3.1",
     "@fontsource/rajdhani": "^5.3.1",
     "@fontsource/share-tech-mono": "^5.3.1",
-    "@huggingface/transformers": "^3.8.1",
+    "@huggingface/transformers": "^4.3.2",
     "@mediapipe/tasks-vision": "^1.0.1",
     "@picovoice/porcupine-web": "^4.0.1",
     "@picovoice/web-voice-processor": "^4.0.10",
