@@ -118,8 +118,23 @@ function track(cue: Cue): Track | null {
   return t
 }
 
+/**
+ * iPhone and iPad (an iPad says it is a Mac, but a Mac has no touch screen).
+ *
+ * The score stays off there. iOS ignores an audio element's volume, so every
+ * fade and duck below does nothing and each cue plays at full level over the
+ * voice; and each time the microphone starts or stops listening, iOS pauses
+ * the element, which a later fade then starts again. Heard together: music
+ * that keeps stopping and coming back. The interface sounds in sfx.ts go
+ * through Web Audio and are not affected.
+ */
+const IOS =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+
 /** Must be called from a user gesture — browsers block audio before one. */
 export function enable() {
+  if (IOS) return
   enabled = true
   // Warm the files so the boot cue starts on time rather than after a buffer.
   ALL.forEach(track)
