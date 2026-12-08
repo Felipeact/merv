@@ -15,6 +15,11 @@ updates:
       # APIs that aren't there.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # kokoro-js (MERV's voice) needs transformers 3. A second major would ship
+      # two runtimes, and Kokoro's would load from a CDN the page's CSP blocks
+      # (src/lib/onnx.ts). Lift this once kokoro-js moves to 4.
+      - dependency-name: "@huggingface/transformers"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
