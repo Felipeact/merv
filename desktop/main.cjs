@@ -28,6 +28,7 @@ const {
   Menu,
   clipboard,
   Tray,
+  Notification,
   dialog,
   globalShortcut,
   ipcMain,
@@ -51,6 +52,7 @@ const core = require('./core.cjs')
 const { makeDevice } = require('./device.cjs')
 const { makeTerminalHost } = require('./terminal.cjs')
 const { makeOverlay } = require('./overlay.cjs')
+const coreWatch = require('./core-watch.cjs')
 
 const ROOT = app.getAppPath()
 const DIST = path.join(ROOT, 'dist')
@@ -85,6 +87,13 @@ const DEFAULTS = {
   // Let the Terminal app open a shell on this computer (desktop/terminal.cjs).
   // Off until you turn it on: a shell here can do anything you can.
   terminal: false,
+  // Say so when MERV Core stops answering (desktop/core-watch.cjs).
+  watchCore: true,
+  // Its name on the home network (merv-core reachable sets it up), watched
+  // when this computer is not its terminal.
+  coreLanName: 'merv-core.local',
+  // When and where it last answered.
+  coreSeen: null,
 }
 
 function readSettings() {
@@ -1136,6 +1145,41 @@ async function leaveCore() {
 
 /* ------------------------------------------------------------- tray */
 
+/**
+ * MERV Core's pulse: a notification when it stops answering for five minutes,
+ * and when it is back. As a terminal it asks the Core itself; otherwise its
+ * name on the home network, once this computer has seen it there.
+ */
+let watch = null
+let watchLine = null
+function startCoreWatch() {
+  if (watch || !settings.watchCore) return
+  const probe = CORE ? coreWatch.healthProbe(CORE, (u, i) => webNet.fetch(u, i)) : coreWatch.lanProbe(settings.coreLanName || 'merv-core.local')
+  watch = coreWatch.makeCoreWatch({
+    probe,
+    load: () => settings.coreSeen ?? {},
+    save: (seen) => saveSettings({ coreSeen: seen }),
+    notify: (title, body) => {
+      bridgeLog.write(`[desktop] ${title}\n`)
+      if (Notification.isSupported()) new Notification({ title, body, icon: ICON }).show()
+    },
+    onChange: (s) => {
+      const line = coreWatch.describe(s)
+      if (line !== watchLine) {
+        watchLine = line
+        refreshTray()
+      }
+    },
+  })
+  watch.start()
+}
+function stopCoreWatch() {
+  watch?.stop()
+  watch = null
+  watchLine = null
+  refreshTray()
+}
+
 function buildTray() {
   const image = nativeImage.createFromPath(ICON).resize({ width: 18, height: 18 })
   tray = new Tray(image)
@@ -1227,6 +1271,17 @@ function refreshTray() {
             ]
           : []),
         { type: 'separator' },
+        ...(watchLine ? [{ label: watchLine, enabled: false }] : []),
+        {
+          label: "Warn me when MERV Core stops answering",
+          type: 'checkbox',
+          checked: settings.watchCore,
+          click: (item) => {
+            saveSettings({ watchCore: item.checked })
+            if (item.checked) startCoreWatch()
+            else stopCoreWatch()
+          },
+        },
         ...(CORE
           ? [
               { label: `Using MERV Core on ${core.coreLabel(CORE)}`, enabled: false },
@@ -1286,6 +1341,7 @@ app.whenReady().then(async () => {
     createWindow(openedHidden())
     buildTray()
     updates.start()
+    startCoreWatch()
     lockWindowsIfAsked()
     if (!globalShortcut.register(HOTKEY, talk)) {
       bridgeLog.write(`\n[desktop] could not register ${HOTKEY}; another app holds it\n`)
@@ -1331,6 +1387,7 @@ app.whenReady().then(async () => {
   createWindow(openedHidden())
   buildTray()
   updates.start()
+  startCoreWatch()
   lockWindowsIfAsked()
 
   if (!globalShortcut.register(HOTKEY, talk)) {

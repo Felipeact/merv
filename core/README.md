@@ -55,6 +55,8 @@ merv-core login       sign in to Claude again
 merv-core actions on  let MERV run your phone Shortcuts (off by default)
 merv-core lock-reset  forget the code, face and voice; MERV asks for them again
 merv-core doctor      check the security setup; doctor --fix corrects file permissions
+merv-core reboot      restart (a new kernel on trial; the old one comes back if it fails)
+merv-core backup      save MERV's memory, keys and settings in one sealed file
 ```
 
 `merv-core update` (and the nightly update) builds the new version, rewrites
@@ -64,6 +66,62 @@ a half, it puts the previous version back and restarts that. The nightly
 update then skips the version that failed until you run `merv-core update`
 yourself. Settings, enrolled computers, keys and the audit log are never
 touched by an update.
+
+## Keeping it reachable
+
+The installer and the first update after it set these up (`merv-core reachable`
+does it again by hand):
+
+- **Its name on your network.** `ssh merv@merv-core.local` reaches it from any PC
+  or phone at home, without Tailscale and wherever the router moves its address.
+  avahi publishes the name only; no services are announced. `merv-core info`
+  shows the name and the current address.
+- **A boot that never waits for you.** The boot menu no longer waits for a key
+  after an unclean shutdown (10 seconds, then it starts); a kernel panic restarts
+  the machine after 10 seconds; a board with a hardware watchdog restarts a frozen
+  machine.
+- **The network comes back by itself.** Every two minutes the Core checks it can
+  reach your router; after six minutes without it, it restarts its network.
+- **Restarts only when you say.** System updates never restart it on their own.
+  When one needs a restart, `merv-core info` says so, and `merv-core reboot` does it:
+  a new kernel boots **once, on trial**. If it doesn't come up with its network
+  and MERV within ten minutes, the Core restarts into the kernel it had, and
+  `merv-core info` tells you. `merv-core lastboot` shows what went wrong.
+  (A plain `sudo reboot` or a power cut starts the last kernel that passed its
+  trial, so new kernels arrive through `merv-core reboot`.)
+- **The desktop app says when the Core goes quiet.** Once it has seen the Core
+  (as its terminal, or at `merv-core.local`), five minutes without an answer bring
+  a notification with when and where it was last seen, and another when it is back.
+  Turn it off in the tray: **Warn me when MERV Core stops answering**.
+
+### Backups
+
+```
+merv-core backup [DIR]   one file with MERV's memory, lessons, connectors, keys and settings
+merv-core restore FILE   put it back (what was there is kept aside, dated)
+```
+
+The file is sealed with a passphrase you choose (AES-256, PBKDF2); secrets inside
+stay sealed with MERV's own key as well. Without the passphrase it can't be opened,
+so keep it somewhere safe. It goes to `~/merv-backups` unless you name a folder (a
+USB stick, say). To copy it to your PC, the command prints the `scp` line to run there.
+
+## Pages that need JavaScript
+
+MervWeb shows pages with their scripts removed. For the ones that are nothing
+without them (maps, GitHub, sign-ins), the Core can run a real browser:
+
+```
+merv-core browser setup   build and start it (needs Docker: sudo apt install docker.io)
+merv-core browser off     stop and remove it
+```
+
+MervWeb then shows a **⚡** button. The page runs in Chromium inside a container
+that has **no network of its own**: every request it makes is fetched by MERV
+instead, which refuses your home network's addresses and the Core itself, so a
+page can't reach your router, your computers or MERV. What your screen gets is a
+picture of the page; your clicks and typing are sent back. What you type is never
+logged. Each page is its own throwaway browser profile, closed after ten idle minutes.
 
 ## Your PC as a terminal
 

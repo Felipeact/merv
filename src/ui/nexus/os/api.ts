@@ -34,6 +34,16 @@ export type Connectors = { account: boolean; servers: Connector[]; writes: boole
 export type Lesson = { id: string; text: string; why: string; from: 'correction' | 'preference' | 'worked'; at: string; times: number }
 export type Lessons = { on: boolean; items: Lesson[] }
 
+/** A frame of the script-running view (bridge/webview.mjs). */
+export type WebShot = { id?: string; url: string; title: string; shot: string; width?: number; height?: number }
+export type WebAct =
+  | { type: 'click'; x: number; y: number }
+  | { type: 'scroll'; dy: number }
+  | { type: 'type'; text: string }
+  | { type: 'key'; key: string }
+  | { type: 'back' | 'forward' | 'reload' | 'look' }
+  | { type: 'goto'; url: string }
+
 export type AiChoice = { model: string; effort: string; models: string[]; efforts: string[]; defaults: { model: string; effort: string } }
 export type SyncState = { configured: boolean; remote: string | null; last: { at: string; commit: string; files: string[]; changed: boolean } | null; running: boolean }
 
@@ -57,6 +67,10 @@ export const os = {
   lessons: () => get<Lessons>('/os/lessons'),
   lesson: (c: Record<string, unknown>) => post<Lessons>('/os/lessons', c),
   connector: (c: Record<string, unknown>) => post<Connectors>('/os/connectors', c),
+  webview: () => get<{ enabled: boolean; open: number }>('/os/webview'),
+  webOpen: (url: string, width: number, height: number) => post<WebShot & { id: string }>('/os/webview', { action: 'open', url, width, height }),
+  webAct: (id: string, act: WebAct) => post<WebShot>('/os/webview', { action: 'act', id, act }),
+  webClose: (id: string) => post<{ ok: true }>('/os/webview', { action: 'close', id }),
   profile: () => get<Profile>('/os/profile'),
   saveProfile: (p: Profile) => post<Profile>('/os/profile', p),
   weather: (q: string) => get<Weather>(`/os/weather?q=${enc(q)}`),

@@ -320,7 +320,7 @@ export function bingResults(html) {
   return results
 }
 
-export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, writes = false, audit = null, originOk = () => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, webview = null, writes = false, audit = null, originOk = () => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -733,6 +733,21 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
       }
 
       /* ---------- the web */
+      // The script-running view (bridge/webview.mjs). Pictures out, clicks
+      // and keys in; what is typed is never logged.
+      if (p === '/os/webview') {
+        if (req.method === 'GET') return json(200, webview?.status() ?? { enabled: false, open: 0 })
+        if (!webview?.enabled()) return json(404, { error: 'The script-running browser is off. On MERV Core: merv-core browser setup' })
+        const b = await body(req)
+        if (b.action === 'open') return json(200, await webview.open({ url: String(b.url ?? ''), width: b.width, height: b.height }))
+        if (b.action === 'act') return json(200, await webview.act(String(b.id ?? ''), b.act))
+        if (b.action === 'close') {
+          await webview.close(String(b.id ?? ''))
+          return json(200, { ok: true })
+        }
+        return json(400, { error: 'unknown action' })
+      }
+
       if (p === '/os/weather') {
         const lat = q.has('lat') ? Number(q.get('lat')) : null
         const lon = q.has('lon') ? Number(q.get('lon')) : null
