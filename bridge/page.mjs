@@ -81,6 +81,15 @@ document.addEventListener('submit', function (e) {
     if (/^https?:/i.test(u.href)) parent.postMessage({ merv: 'nav', url: u.href }, '*')
   } catch (err) {}
 }, true)
+// Enter in a search box that is a <textarea> (Google's is) sends the form;
+// the site's own script would have, and none runs here.
+document.addEventListener('keydown', function (e) {
+  var t = e.target
+  if (e.key !== 'Enter' || e.shiftKey || !t || t.tagName !== 'TEXTAREA' || !t.form) return
+  if ((t.form.method || 'get').toLowerCase() !== 'get') return
+  e.preventDefault()
+  t.form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))
+}, true)
 // Announce, so the blade knows the listener exists rather than posting into a
 // document that has rendered but not yet run anything. Without this the first
 // scroll of every article is silently dropped, which reads as scrolling being
@@ -109,9 +118,50 @@ const KILL = [
   'iframe', 'object', 'embed', 'applet', 'link', 'meta',
 ]
 
-function stripDangerous(html) {
+/**
+ * The live view's cut: the same, except the page keeps its looks.
+ *
+ * Stylesheets (<style>, <link rel="stylesheet">) and inline SVG are only
+ * appearance; removing them, as the reading view rightly does, left every
+ * live page as bare unstyled text. CSS cannot run code, and the response's
+ * policy (script-src by nonce only) holds whatever the markup says. <noscript>
+ * is unwrapped rather than dropped, because scripts never run here: its
+ * contents are exactly what the site shows a browser like this one.
+ */
+// Forms stay too: a search box is often the page. Nothing can post anywhere
+// (form-action 'none'); a GET form is followed by the shim, through MervWeb.
+const KILL_LIVE = KILL.filter((t) => !['style', 'svg', 'link', 'noscript', 'form'].includes(t))
+
+function stripForLive(html) {
+  let out = html.replace(/<\/?noscript\b[^>]*>/gi, '')
+  // Links that are not stylesheets or icons (preload, prefetch, manifest,
+  // modulepreload...) fetch things nothing here will use.
+  out = out.replace(/<link\b[^>]*>/gi, (tag) =>
+    !/\brel\s*=\s*["']?[^"'>]*\b(stylesheet|icon)\b/i.test(tag)
+      ? ''
+      : // The usual way to load CSS without blocking: media="print" until a
+        // script's onload flips it. No script runs here, so flip it now.
+        /\sonload\s*=/i.test(tag)
+        ? tag.replace(/\smedia\s*=\s*["']print["']/i, ' media="all"')
+        : tag,
+  )
+  out = stripDangerous(out, KILL_LIVE)
+  // Images that a script would have swapped in: lazy loaders keep the real
+  // address in data-src and a blank placeholder in src.
+  out = out.replace(/<img\b[^>]*>/gi, (tag) => {
+    const lazy = /\sdata-(?:src|lazy-src|original)\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+    if (!lazy || !/^(https?:|\/|[\w.-]+\/)/i.test(lazy)) return tag
+    const src = /\ssrc\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1] ?? ''
+    if (src && !/^data:|blank|placeholder|spacer|1x1|pixel/i.test(src)) return tag
+    const rest = tag.replace(/\ssrc\s*=\s*["'][^"']*["']/i, '')
+    return rest.replace(/^<img\b/i, `<img src="${lazy}"`)
+  })
+  return out
+}
+
+function stripDangerous(html, kill = KILL) {
   let out = html.replace(/<!--[\s\S]*?-->/g, '')
-  for (const tag of KILL) {
+  for (const tag of kill) {
     out = out.replace(new RegExp(`<${tag}\\b[\\s\\S]*?</${tag}\\s*>`, 'gi'), '')
     // Void and unclosed forms of the same tags.
     out = out.replace(new RegExp(`<${tag}\\b[^>]*/?>`, 'gi'), '')
@@ -389,8 +439,8 @@ ${blocks.join('\n') || '<p class="rd-p">Nothing readable could be extracted from
  * cannot do is run — the response carries `script-src 'none'` and every
  * <script> is gone from the markup before it is served.
  */
-function toLive(html, pageUrl) {
-  let out = stripDangerous(html)
+export function toLive(html, pageUrl) {
+  let out = stripForLive(html)
   // Anything the page said about its own framing or transport belongs to a
   // context that no longer exists, and a stale <base> would send every relative
   // URL somewhere we did not choose.
