@@ -20,6 +20,11 @@ updates:
       # (src/lib/onnx.ts). Lift this once kokoro-js moves to 4.
       - dependency-name: "@huggingface/transformers"
         update-types: ["version-update:semver-major"]
+      # TypeScript 7 (the rewritten compiler) reads the JSDoc types in bridge/,
+      # desktop/ and scripts/ differently: 134 new errors in npm run typecheck.
+      # Move to it on purpose, with those fixed, not as a weekly update.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
