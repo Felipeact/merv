@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { TEXT } from './blocks.mjs'
 
 /**
  * The `ui_*` tools — MERV's control of his own face.
@@ -80,9 +81,9 @@ function put(target, key, value) {
 
 const has = (obj) => Object.keys(obj).length > 0
 
-const ok = (text) => ({ content: [{ type: 'text', text }] })
+const ok = (text) => ({ content: [{ type: TEXT, text }] })
 
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })
 
 /**
  * The phase list is the store's `Phase` union, and the notes are what each one

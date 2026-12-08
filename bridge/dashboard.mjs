@@ -6,6 +6,7 @@ import { cpus, freemem, homedir, hostname, loadavg, platform, totalmem, uptime }
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readdir, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
+import { TEXT } from './blocks.mjs'
 
 /**
  * The command centre's data.
@@ -98,6 +99,7 @@ const seenKeys = new Map()
  * kind: info | warn | tip | live | error
  * `key` de-duplicates recurring notices (an overdue task should not post every
  * minute) for `quietMs`.
+ * @param {{ kind?: string, title: string, sub?: string, source?: string, action?: string, key?: string, quietMs?: number }} item
  */
 export function feed({ kind = 'info', title, sub = '', source = '', action, key, quietMs = 30 * 60_000 }) {
   if (key) {
@@ -311,7 +313,7 @@ async function ollamaStatus() {
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return { status: 'Configured', ok: true }
     const ctrl = AbortSignal.timeout(1200)
     const r = await fetch(url, { signal: ctrl })
-    const j = await r.json()
+    const j = /** @type {any} */ (await r.json())
     const n = Array.isArray(j?.models) ? j.models.length : 0
     return n ? { status: `${n} Model${n === 1 ? '' : 's'}`, ok: true } : { status: 'No Models', ok: false }
   } catch {
@@ -660,7 +662,7 @@ export async function handleDash(req, res, cors, ctx) {
 // MCP: the same store, by voice
 // ---------------------------------------------------------------------------
 
-const text = (v) => ({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }] })
+const text = (v) => ({ content: [{ type: TEXT, text: typeof v === 'string' ? v : JSON.stringify(v) }] })
 const safe = (fn) => async (args) => {
   try {
     return text(await fn(args))

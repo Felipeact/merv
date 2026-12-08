@@ -392,7 +392,7 @@ async function serveInterface() {
     if (!hostAllowed(req.headers.host) || bridgePath === null) return socket.destroy()
     proxyUpgrade(req, socket, head, bridgePath)
   })
-  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve))
+  await new Promise((/** @type {(v?: unknown) => void} */ resolve) => server.listen(port, '127.0.0.1', () => resolve()))
   return { origin: `http://localhost:${port}`, port, server }
 }
 
@@ -535,7 +535,7 @@ function startBridge(origin) {
         settled = true
         resolve(false)
       }
-      if (quitting || child.restarting) return
+      if (quitting || /** @type {any} */ (child).restarting) return
       // The brain died under a running app. Say why if it is the usual reason,
       // otherwise bring it back, but not in a tight loop.
       if (/already in use/.test(tail)) {
@@ -565,7 +565,7 @@ function startBridge(origin) {
 
 function stopBridge() {
   if (!bridge) return
-  bridge.restarting = true
+  /** @type {any} */ (bridge).restarting = true
   bridge.kill()
   bridge = null
 }
@@ -698,7 +698,7 @@ function grantMediaToOurPage() {
   session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => {
     done(permission === 'media' && ours(details.requestingUrl ?? wc.getURL()))
   })
-  session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+  session.defaultSession.setPermissionCheckHandler((wc, /** @type {string} */ permission, requestingOrigin) => {
     return (permission === 'media' || permission === 'microphone' || permission === 'camera') &&
       ours(requestingOrigin)
   })
@@ -1203,7 +1203,7 @@ function refreshTray() {
         ...(CORE ? [] : [
           {
             label: 'Allow actions (send, click, run Shortcuts)',
-            type: 'checkbox',
+            type: /** @type {const} */ ('checkbox'),
             checked: settings.writes,
             click: async (item) => {
               saveSettings({ writes: item.checked })
@@ -1214,7 +1214,7 @@ function refreshTray() {
           },
           {
             label: 'Quick answers (faster, less thorough)',
-            type: 'checkbox',
+            type: /** @type {const} */ ('checkbox'),
             checked: settings.quick,
             click: async (item) => {
               saveSettings({ quick: item.checked })
@@ -1226,7 +1226,7 @@ function refreshTray() {
         ]),
         {
           label: 'Let MERV open and close apps here',
-          type: 'checkbox',
+          type: /** @type {const} */ ('checkbox'),
           checked: settings.device,
           click: (item) => {
             saveSettings({ device: item.checked })
@@ -1236,7 +1236,7 @@ function refreshTray() {
         },
         {
           label: 'Let MERV open a terminal here',
-          type: 'checkbox',
+          type: /** @type {const} */ ('checkbox'),
           checked: settings.terminal,
           click: async (item) => {
             if (item.checked) {
@@ -1264,7 +1264,7 @@ function refreshTray() {
           ? [
               {
                 label: 'Lock Windows after it starts',
-                type: 'checkbox',
+                type: /** @type {const} */ ('checkbox'),
                 checked: settings.lockWindows,
                 click: (item) => saveSettings({ lockWindows: item.checked }),
               },
@@ -1274,7 +1274,7 @@ function refreshTray() {
         ...(watchLine ? [{ label: watchLine, enabled: false }] : []),
         {
           label: "Warn me when MERV Core stops answering",
-          type: 'checkbox',
+          type: /** @type {const} */ ('checkbox'),
           checked: settings.watchCore,
           click: (item) => {
             saveSettings({ watchCore: item.checked })
@@ -1291,7 +1291,7 @@ function refreshTray() {
           : [
               {
                 label: 'Phone access (Tailscale)',
-                type: 'checkbox',
+                type: /** @type {const} */ ('checkbox'),
                 checked: Boolean(phone),
                 click: (item) => void setPhoneAccess(item.checked),
               },

@@ -123,9 +123,9 @@ export function guardedLookup(hostname, options, callback) {
     if (!list.length) return done(new Error('no address'))
     for (const entry of list) {
       if (blockedAddress(entry.address)) {
-        const blocked = new Error(
+        const blocked = /** @type {NodeJS.ErrnoException} */ (new Error(
           `refusing ${hostname}: resolves to the private address ${entry.address}`,
-        )
+        ))
         blocked.code = 'EBLOCKEDADDRESS'
         return done(blocked)
       }
@@ -137,7 +137,7 @@ export function guardedLookup(hostname, options, callback) {
 
 /** An error carrying the status we want the browser to see. */
 export function proxyError(status, message) {
-  const err = new Error(message)
+  const err = /** @type {Error & { status?: number }} */ (new Error(message))
   err.status = status
   return err
 }
@@ -193,7 +193,7 @@ export function requestOnce(url, headers, timeoutMs, { method = 'GET', body = nu
       clearTimeout(deadline)
       resolve(res)
     })
-    req.on('error', (err) => {
+    req.on('error', (/** @type {any} */ err) => {
       clearTimeout(deadline)
       reject(
         err.code === 'EBLOCKEDADDRESS'
@@ -245,7 +245,7 @@ export async function openRemote(startUrl, headers, timeoutMs) {
  * the cap is one we should decline rather than truncate — half an HTML document
  * parses into something arbitrary.
  */
-export async function fetchText(url, { maxBytes, timeoutMs, accept }) {
+export async function fetchText(url, /** @type {{ maxBytes: number, timeoutMs: number, accept?: string }} */ { maxBytes, timeoutMs, accept }) {
   const target = vetTarget(url)
   const { res, url: finalUrl } = await openRemote(
     target,

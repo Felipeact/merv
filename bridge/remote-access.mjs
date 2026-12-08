@@ -255,6 +255,7 @@ export function describeMetrics(m) {
 export function makeRemoteAccess({ network, sessions, audit, config, run = runSsh, vet = vetHost, keyExists = hasSshKey, pinned = pinnedKeys, controlDir = PATHS.controlDir, checkFile = fileProblem }) {
   const limits = config.limits
 
+  /** @returns {Promise<any>} */
   async function prepare(record) {
     if (!config.remoteAccess.ssh) return { error: 'SSH is turned off in the network settings on the Core.' }
     const locked = record?.id ? sessions.lockedOut?.(record.id) : null

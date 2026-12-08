@@ -18,9 +18,17 @@
  *   doctor                          check permissions, the audit log, who may manage
  *                                   computers, and that nothing is on the internet
  *
- * enroll, unenroll and network init write to /etc/merv and run as root (the
- * merv-core wrapper uses sudo); the MERV service cannot write there, so MERV
- * cannot enroll anything himself.
+ * unenroll and network init write to /etc/merv and run as root (the merv-core
+ * wrapper uses sudo); the MERV service cannot write there, so MERV cannot
+ * enroll anything himself.
+ *
+ * enroll and desktop-password run in two halves. This script runs as the
+ * service user with MERV_PLAN set: it does the parsing, the network checks
+ * (host vetting, SSH key scan, RDP certificate) and the questions, seals any
+ * password, and writes what is to change to the MERV_PLAN file. merv-core's
+ * apply_plan, as root, checks that file and writes /etc/merv with jq: root runs
+ * none of this code and talks to no computer. `recorded` (service user again)
+ * then writes the audit entry and the closing lines.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -33,11 +41,21 @@ import { PATHS, credentialProblems, makeAudit, makeSessions, verifyAudit, vetHos
 import { loadComputers, makeNetwork, normName, parseComputers } from '../bridge/remote-inventory.mjs'
 import { hostAlias, makeRemoteAccess } from '../bridge/remote-access.mjs'
 import { makeRemoteDesktop, normFingerprint, rdpCertificate } from '../bridge/remote-desktop.mjs'
-import { SECRET_PATHS, removeDesktopSecrets, storeDesktopSecret } from '../bridge/desktop-secrets.mjs'
+import { SECRET_PATHS, ensureKey, removeDesktopSecrets, seal, storeDesktopSecret } from '../bridge/desktop-secrets.mjs'
 import { makeNetworkGuard } from '../bridge/network-auth.mjs'
 import { readFunnel, readTailnetOwner } from '../bridge/tailnet.mjs'
 
 const [cmd, ...rest] = process.argv.slice(2)
+// Staged (see the top): where the plan goes, and who is doing this.
+const PLAN = process.env.MERV_PLAN?.trim() || null
+const BY = process.env.MERV_BY?.trim() || process.env.SUDO_USER || process.env.USER || 'administrator'
+
+/** A password sealed with MERV's key, as desktop-secrets.mjs stores it. */
+const sealed = (name, protocol, password) => seal(ensureKey(SECRET_PATHS.key), `${name}/${protocol}`, password)
+
+function writePlan(plan) {
+  writeFileSync(PLAN, JSON.stringify(plan) + '\n', { mode: 0o600 })
+}
 const die = (msg) => {
   console.error(msg)
   process.exit(1)
@@ -218,10 +236,10 @@ async function enroll(args) {
     platform: f.platform,
     network: f.network ?? null,
     enrolledAt: new Date().toISOString(),
-    enrolledBy: process.env.SUDO_USER || process.env.USER || 'administrator',
+    enrolledBy: BY,
     allowCommands: !f['no-commands'],
     ...(f.ssh ? { ssh: { user: f.ssh, port: Number(f['ssh-port'] ?? 22) } } : {}),
-    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp, user: f['rdp-user'], ...(f['rdp-domain'] ? { domain: f['rdp-domain'] } : {}) } } : {}),
+    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp, user: f['rdp-user'], certificate: /** @type {string | undefined} */ (undefined), ...(f['rdp-domain'] ? { domain: f['rdp-domain'] } : {}) } } : {}),
     ...(f.vnc ? { vnc: { port: f.vnc === true ? 5900 : f.vnc, ...(f['vnc-user'] ? { user: f['vnc-user'] } : {}) } } : {}),
   }
   const checked = parseComputers([entry])
@@ -271,11 +289,17 @@ async function enroll(args) {
     const a = await ask(pinned.length || entry.rdp ? '\nDo they match, and enroll it? [y/N] ' : `Enroll ${name} at ${host}? [y/N] `)
     if (a !== 'y' && a !== 'yes') die('Not enrolled.')
   }
-  if (entry.rdp) storeDesktopSecret(name, 'rdp', await askPassword(`Password of ${entry.rdp.user} on ${name} (for RDP)`))
-  if (entry.vnc) {
-    const pw = await askPassword(`VNC password of ${name} (empty for none)`, { allowEmpty: true })
-    storeDesktopSecret(name, 'vnc', pw || null)
+  /** @type {Record<string, string | null>} */
+  const passwords = {}
+  if (entry.rdp) passwords.rdp = await askPassword(`Password of ${entry.rdp.user} on ${name} (for RDP)`)
+  if (entry.vnc) passwords.vnc = (await askPassword(`VNC password of ${name} (empty for none)`, { allowEmpty: true })) || null
+
+  if (PLAN) {
+    const secrets = Object.fromEntries(Object.entries(passwords).map(([p, pw]) => [p, pw == null ? null : sealed(name, p, pw)]))
+    writePlan({ op: 'enroll', name, alias: hostAlias(name), entry, pinned, secrets })
+    return
   }
+  for (const [p, pw] of Object.entries(passwords)) storeDesktopSecret(name, p, pw)
 
   // known_hosts: this alias's lines replaced.
   if (pinned.length) {
@@ -292,17 +316,40 @@ async function enroll(args) {
   const list = (store.computers ?? []).filter((c) => normName(c.name) !== normName(name))
   list.push(entry)
   writeAtomic(PATHS.computers, JSON.stringify({ computers: list }, null, 2) + '\n', 0o644)
-  makeAudit().log('enrollment', { device: name, host, platform: f.platform, by: entry.enrolledBy, ssh: entry.ssh?.user, rdp: Boolean(entry.rdp), vnc: Boolean(entry.vnc) })
+  enrolled(entry)
+}
+
+/** The audit entry and the closing lines of an enrollment. */
+function enrolled(entry) {
+  const { name } = entry
+  makeAudit().log('enrollment', { device: name, host: entry.host, platform: entry.platform, by: entry.enrolledBy, ssh: entry.ssh?.user, rdp: Boolean(entry.rdp), vnc: Boolean(entry.vnc) })
 
   console.log(`\nEnrolled ${name}.`)
   if (entry.ssh) {
-    console.log(keyInstructions(f.platform))
+    console.log(keyInstructions(entry.platform))
     console.log(`\nThen check it: merv-core computers test ${name}`)
   }
   if (entry.rdp || entry.vnc) {
     console.log(`\nIts ${entry.rdp ? 'RDP' : 'VNC'} password is stored encrypted on the Core (never in computers.json).`)
     console.log(`Check it: merv-core computers test ${name}`)
   }
+}
+
+/** After apply_plan: the service user's half of what a plan did. */
+function recorded(args) {
+  const [path] = args
+  let plan
+  try {
+    plan = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    die('Could not read the plan that was applied.')
+  }
+  if (plan.op === 'enroll') return enrolled(plan.entry)
+  if (plan.op === 'secret') {
+    for (const protocol of Object.keys(plan.secrets ?? {})) makeAudit().log('credential-change', { device: plan.name, protocol, by: BY })
+    return console.log(`Stored, encrypted. Check it: merv-core computers test ${plan.name}`)
+  }
+  die(`Unknown plan: ${plan.op}`)
 }
 
 function unenroll(args) {
@@ -381,8 +428,9 @@ async function desktopPassword(args) {
   if (!c) die(`${name} is not enrolled.`)
   if (!c[protocol]) die(`${c.name} is not enrolled for ${protocol.toUpperCase()}.`)
   const pw = await askPassword(protocol === 'rdp' ? `New password of ${c.rdp.user} on ${c.name}` : `New VNC password of ${c.name} (empty for none)`, { allowEmpty: protocol === 'vnc' })
+  if (PLAN) return writePlan({ op: 'secret', name: c.name, secrets: { [protocol]: pw ? sealed(c.name, protocol, pw) : null } })
   storeDesktopSecret(c.name, protocol, pw || null)
-  makeAudit().log('credential-change', { device: c.name, protocol, by: process.env.SUDO_USER || process.env.USER })
+  makeAudit().log('credential-change', { device: c.name, protocol, by: BY })
   console.log(`Stored, encrypted. Check it: merv-core computers test ${c.name}`)
 }
 
@@ -502,6 +550,9 @@ switch (cmd) {
     break
   case 'desktop-password':
     await desktopPassword(rest)
+    break
+  case 'recorded':
+    recorded(rest)
     break
   case 'ssh-key':
     sshKey(rest)

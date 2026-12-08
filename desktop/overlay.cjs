@@ -36,7 +36,8 @@ hide=setTimeout(()=>p.classList.remove('on'),3200)}
 function makeOverlay() {
   let win = null
   let ready = null
-  let closeTimer = 0
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let closeTimer
 
   function windowFor(display) {
     const b = display.bounds

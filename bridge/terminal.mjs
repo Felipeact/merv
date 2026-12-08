@@ -64,7 +64,9 @@ export function localShell({ cols = 100, rows = 30, platform = process.platform,
 function pipeChild(child) {
   const out = new StringDecoder('utf8')
   const err = new StringDecoder('utf8')
+  /** @type {(text: string) => void} */
   let data = () => {}
+  /** @type {(why: string, code?: number) => void} */
   let done = () => {}
   child.stdout.on('data', (b) => data(out.write(b)))
   child.stderr.on('data', (b) => data(err.write(b)))

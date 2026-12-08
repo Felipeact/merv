@@ -320,7 +320,7 @@ export function bingResults(html) {
   return results
 }
 
-export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, webview = null, writes = false, audit = null, originOk = () => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, webview = null, writes = false, audit = null, originOk = (/** @type {any} */ _req) => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -400,11 +400,11 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
     // page is a separate endpoint, and Bing's results page a third; the first
     // that returns results wins, and only when all fail is that reported.
     let first
-    for (const [source, url, parse] of [
+    for (const [source, url, parse] of /** @type {[string, string, (h: string) => any[]][]} */ ([
       ['DuckDuckGo', `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, (h) => ddgResults(h, 'result__a', 'result__snippet')],
       ['DuckDuckGo', `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, (h) => ddgResults(h, 'result-link', 'result-snippet')],
       ['Bing', `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`, bingResults],
-    ]) {
+    ])) {
       try {
         const page = await fetchText(url, { timeoutMs: 12_000, maxBytes: 3 * 1024 * 1024 })
         const results = parse(page.text)
@@ -592,7 +592,7 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
         if (existsSync(full) && q.get('replace') !== '1') return json(409, { error: 'A file with that name is already there.' })
         await mkdir(dirname(full), { recursive: true })
         const tmp = `${full}.uploading`
-        await new Promise((ok, bad) => {
+        await new Promise((/** @type {(v?: unknown) => void} */ ok, bad) => {
           let n = 0
           const out = createWriteStream(tmp, { mode: 0o640 })
           req.on('data', (c) => {

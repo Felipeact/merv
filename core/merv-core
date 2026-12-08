@@ -50,7 +50,33 @@ info() {
 # hardened unit reaches Cores installed before it. MERV runs as its own user
 # with no way to gain privileges (no sudo from his shell), a private /tmp, the
 # system's own files read-only, and files it creates private to it.
+# The service's sandbox. "strict" (the default) also hides the other users'
+# homes and /root, keeps it from raw and packet sockets, namespaces, privileged
+# system calls and devices, and drops every capability (systemd-analyze security
+# merv-core scores it about 1.5). "basic" is the earlier, looser set: what
+# finish_update falls back to if MERV doesn't come up in the strict one.
+# Not MemoryDenyWriteExecute: Node's JIT needs memory it can write and run.
+sandbox_lines() {
+  if [ "${1:-strict}" = basic ]; then return 0; fi
+  cat <<EOF
+ProtectHome=tmpfs
+BindPaths=$MERV_HOME_DIR
+ProtectProc=invisible
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+RemoveIPC=yes
+EOF
+}
+
 write_units() {
+  local sandbox="${1:-strict}"
   root tee /etc/systemd/system/merv-core.service >/dev/null <<EOF
 [Unit]
 Description=MERV Core (always-on assistant)
@@ -83,10 +109,13 @@ RestrictSUIDSGID=yes
 RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+$(sandbox_lines "$sandbox")
 
 [Install]
 WantedBy=multi-user.target
 EOF
+  if [ "$sandbox" = basic ]; then as_user touch "$MERV_DATA/.sandbox-basic" 2>/dev/null || true
+  else as_user rm -f "$MERV_DATA/.sandbox-basic" 2>/dev/null || true; fi
   root tee /etc/systemd/system/merv-core-update.service >/dev/null <<'EOF'
 [Unit]
 Description=Update MERV Core
@@ -140,11 +169,17 @@ beyond_loopback() { ss -Hltn "sport = :$1" 2>/dev/null | awk '{print $4}' | grep
 
 # The system side of `merv-core doctor`; MERV's own checks follow.
 doctor() {
-  local bad=0 port
+  local bad=0 port exposure
   if [ "${1:-}" = "--fix" ]; then fix_permissions; echo "Permissions fixed."; fi
   echo
   if systemctl is-active -q merv-core; then echo "  ok  service running"; else echo "  !   service not running (merv-core logs)"; bad=1; fi
   if grep -q '^NoNewPrivileges=yes' /etc/systemd/system/merv-core.service 2>/dev/null; then echo "  ok  service hardened"; else echo "  !   the service file is the old one (merv-core units writes the new one)"; bad=1; fi
+  exposure="$(systemd-analyze security --no-pager merv-core.service 2>/dev/null | sed -n 's/.*Overall exposure level for merv-core.service: \([0-9.]*\).*/\1/p')"
+  if [ -n "$exposure" ]; then
+    if awk -v e="$exposure" 'BEGIN { exit !(e < 4.0) }'; then echo "  ok  sandbox exposure $exposure (systemd-analyze security merv-core)"
+    else echo "  !   sandbox exposure $exposure, should be below 4 (merv-core units writes the strict one)"; bad=1; fi
+  fi
+  if [ -e "$MERV_DATA/.sandbox-basic" ]; then echo "  !   running in the basic sandbox: MERV did not start in the strict one (merv-core units tries again; merv-core logs says why)"; fi
   port="$(grep -E '^MERV_BRIDGE_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 || true)"
   if beyond_loopback "${port:-8787}"; then echo "  !   the bridge is listening beyond loopback (port ${port:-8787})"; bad=1; else echo "  ok  bridge on loopback only"; fi
   if gateway_present; then
@@ -159,8 +194,13 @@ doctor() {
   return "$bad"
 }
 
+# No package's own install script runs, so a dependency that turns bad can't run
+# code just by being installed. The few the Core needs run by name.
+NEEDS_INSTALL_SCRIPTS="esbuild sharp onnxruntime-node"
+# shellcheck disable=SC2086 # the list is split on purpose
 build() {
-  (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error) &&
+  (cd "$MERV_APP" && as_user env ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) &&
+    (cd "$MERV_APP" && as_user env ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm rebuild --loglevel=error $NEEDS_INSTALL_SCRIPTS) &&
     (cd "$MERV_APP" && as_user npm run -s vendor && as_user npm run -s build)
 }
 
@@ -247,6 +287,12 @@ finish_update() {
     safe_boot >/dev/null 2>&1 || echo "Could not set up the safe boot (merv-core reachable to try again)."
   fi
   root systemctl restart merv-core
+  healthy && return 0
+  # Something MERV needs may be outside the strict sandbox on this machine:
+  # try once more in the looser one before update() gives up on this version.
+  echo "MERV Core did not come up in the strict sandbox; trying the basic one."
+  write_units basic
+  root systemctl restart merv-core
   healthy
 }
 
@@ -266,6 +312,64 @@ as_root_mc() {
     root chmod 0640 /etc/merv/desktop-secrets.json
   fi
   return $rc
+}
+
+# enroll and desktop-password in two halves. The service user's run of
+# computers.mjs parses, checks the computer over the network, asks the
+# questions and seals any password, then writes a plan; root only checks that
+# plan and writes /etc/merv (apply_plan), running no code from $MERV_APP.
+# The plan sits in the system's /tmp, which the service cannot see (PrivateTmp).
+by_whom() { echo "${SUDO_USER:-$(id -un)}"; }
+staged_mc() {
+  local plan rc=0
+  plan="$(root mktemp /tmp/merv-plan.XXXXXX)"
+  root chown "$MERV_USER" "$plan"
+  as_user env "MERV_HOME=$MERV_DATA" "MERV_PLAN=$plan" "MERV_BY=$(by_whom)" node "$(computers_script)" "$@" || rc=$?
+  if [ "$rc" = 0 ] && root test -s "$plan"; then
+    apply_plan "$plan" && as_user env "MERV_HOME=$MERV_DATA" "MERV_BY=$(by_whom)" node "$(computers_script)" recorded "$plan" || rc=$?
+  fi
+  root rm -f "$plan"
+  return "$rc"
+}
+
+# Replace a root-owned file with what comes in on stdin, in one step.
+write_root() {
+  local file="$1" mode="$2" owner="${3:-root:root}"
+  root tee "$file.tmp" >/dev/null && root chown "$owner" "$file.tmp" && root chmod "$mode" "$file.tmp" && root mv -f "$file.tmp" "$file"
+}
+
+apply_plan() {
+  local plan="$1" op name alias bad="MERV could not use what was to be enrolled; nothing was changed."
+  op="$(root jq -r '.op // empty' "$plan")" || { echo "$bad" >&2; return 1; }
+  name="$(root jq -r '.name // empty' "$plan")"
+  if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || { [ "$op" != enroll ] && [ "$op" != secret ]; }; then echo "$bad" >&2; return 1; fi
+  # Passwords: only rdp and vnc, each sealed (never plain text) or null to forget it.
+  root jq -e '(.secrets // {}) | type == "object" and all(to_entries[];
+      (.key == "rdp" or .key == "vnc") and (.value == null or (.value | type == "object" and (.v == 1) and ([.iv, .tag, .data] | all(type == "string")))))' "$plan" >/dev/null || { echo "$bad" >&2; return 1; }
+  root mkdir -p /etc/merv
+  if [ "$op" = enroll ]; then
+    alias="merv-${name,,}"
+    root jq -e --arg n "$name" --arg a "$alias" '(.alias == $a) and (.entry | type == "object" and .name == $n and (.host | type == "string"))
+      and (.pinned | type == "array" and all(type == "string"))' "$plan" >/dev/null || { echo "$bad" >&2; return 1; }
+    if root jq -r '.pinned[]' "$plan" | grep -qvE "^$alias (ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+=*$"; then echo "$bad" >&2; return 1; fi
+  fi
+  # The passwords first, as before: a computer is never enrolled without them.
+  if root jq -e '(.secrets // {}) | length > 0' "$plan" >/dev/null; then
+    { root cat /etc/merv/desktop-secrets.json 2>/dev/null || echo '{"secrets":{}}'; } |
+      root jq --slurpfile p "$plan" '($p[0].name | ascii_downcase) as $n | .secrets //= {}
+        | reduce ($p[0].secrets | to_entries[]) as $s (.; if $s.value == null then del(.secrets[$n + "/" + $s.key]) else .secrets[$n + "/" + $s.key] = $s.value end)' |
+      write_root /etc/merv/desktop-secrets.json 0640 "root:$(id -gn "$MERV_USER")" || return 1
+  fi
+  [ "$op" = enroll ] || return 0
+  # known_hosts: this computer's lines replaced by the keys just checked.
+  if root jq -e '.pinned | length > 0' "$plan" >/dev/null; then
+    { root cat /etc/merv/known_hosts 2>/dev/null | awk -v a="$alias" 'NF && $1 != a'; root jq -r '.pinned[]' "$plan"; } |
+      write_root /etc/merv/known_hosts 0644 || return 1
+  fi
+  { root cat /etc/merv/computers.json 2>/dev/null || echo '{"computers":[]}'; } |
+    root jq --slurpfile p "$plan" 'def norm: ascii_downcase | split(".")[0] | gsub("[^a-z0-9]+"; "-") | gsub("^-|-$"; "");
+      ($p[0].entry) as $e | {computers: ([(.computers // [])[] | select((.name | norm) != ($e.name | norm))] + [$e])}' |
+    write_root /etc/merv/computers.json 0644
 }
 
 # Remote desktop goes through guacd (Apache Guacamole's proxy) on this
@@ -631,7 +735,7 @@ browser_setup() {
     --memory 1500m --pids-limit 1024 --cap-drop ALL --security-opt no-new-privileges \
     --shm-size 512m "merv-browser:$BROWSER_VERSION" >/dev/null || { echo "  The container did not start."; return 1; }
   echo "  Installing the client MERV talks to it with..."
-  as_user npm install --silent --no-audit --no-fund --prefix "$MERV_DATA/browser-client" "playwright-core@$BROWSER_VERSION" >/dev/null || return 1
+  as_user npm install --silent --ignore-scripts --no-audit --no-fund --prefix "$MERV_DATA/browser-client" "playwright-core@$BROWSER_VERSION" >/dev/null || return 1
   set_env MERV_WEB_BROWSER "ws://$BROWSER_IP:3000/"
   root systemctl restart merv-core
   echo "  Done. In MervWeb, the lightning button shows a page with its scripts running."
@@ -684,8 +788,8 @@ case "${1:-help}" in
       test) as_user_mc test "${@:3}" ;;
       *) as_user_mc list ;;
     esac ;;
-  enroll) as_root_mc enroll "${@:2}" ;;
-  desktop-password) as_root_mc desktop-password "${@:2}" ;;
+  enroll) staged_mc enroll "${@:2}" ;;
+  desktop-password) staged_mc desktop-password "${@:2}" ;;
   desktop) desktop "${2:-check}" ;;
   unenroll) as_root_mc unenroll "${@:2}" && root systemctl restart merv-core ;;
   ssh-key) as_user_mc ssh-key "${@:2}" ;;

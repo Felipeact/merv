@@ -1,6 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { probeUrl } from './page.mjs'
+import { TEXT } from './blocks.mjs'
 
 /**
  * The `display` tool — MERV's screen.
@@ -360,7 +361,7 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
             isError: true,
             content: [
               {
-                type: 'text',
+                type: TEXT,
                 text:
                   'Not shown: the panel body was empty. A panel needs visible ' +
                   'text or an image — call display again with the content ' +
@@ -389,7 +390,7 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           size: args.slot === 'wide' ? 'wide' : 'compact',
           hold: args.hold ?? 'turn',
         })
-        return { content: [{ type: 'text', text: 'On screen.' }] }
+        return { content: [{ type: TEXT, text: 'On screen.' }] }
       }),
 
       tool(
@@ -429,7 +430,7 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           hold: args.hold ?? 'turn',
         }
         emitBlade(blade)
-        return { content: [{ type: 'text', text: `Open on the blades as "${blade.title}".` }] }
+        return { content: [{ type: TEXT, text: `Open on the blades as "${blade.title}".` }] }
       }),
 
       tool(
@@ -438,11 +439,11 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
         { url: z.string().describe('The absolute URL to inspect.') },
         async (args) => {
           const report = await probeUrl(String(args.url ?? ''))
-          return { content: [{ type: 'text', text: JSON.stringify(report, null, 1) }] }
+          return { content: [{ type: TEXT, text: JSON.stringify(report, null, 1) }] }
         },
       ),
     ],
   })
 }
 
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })

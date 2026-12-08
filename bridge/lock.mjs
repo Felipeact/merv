@@ -84,7 +84,11 @@ export function cosine(a, b) {
   return na && nb ? dot / Math.sqrt(na * nb) : 0
 }
 
-/** A list of finite numbers of a plausible length, or null. */
+/**
+ * A list of finite numbers of a plausible length, or null.
+ * @param {unknown} v
+ * @param {number[]} range
+ */
 function vector(v, [min, max]) {
   if (!Array.isArray(v) || v.length < min || v.length > max) return null
   for (const x of v) if (typeof x !== 'number' || !Number.isFinite(x)) return null
@@ -254,6 +258,7 @@ export function makeLock({ file, idleMs = 10 * 60_000, now = () => Date.now() })
       return Math.max(...data.voice.filter((k) => k.length === v.length).map((k) => cosine(k, v)), 0)
     },
 
+    /** @param {{ voiceOnly?: boolean }} [prefs] */
     setPrefs({ voiceOnly } = {}) {
       if (!enabled() || isLocked()) return { ok: false, error: 'Unlock first.' }
       if (typeof voiceOnly === 'boolean') data.voiceOnly = voiceOnly

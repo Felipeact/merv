@@ -243,9 +243,13 @@ The page and `merv-core doctor` say which one, and how to fix it.
 | `/etc/merv/desktop-secrets.json` | root, group of the service, 640 | the encrypted passwords. If other users can read it, MERV won't use it. |
 | `~/.merv/secret.key`, `~/.merv/ssh/id_ed25519`, `~/.merv/audit.log` | the service user, 600 | only MERV reads them |
 
+`merv-core enroll` and `merv-core desktop-password` do as little as possible as root. The checks that talk to the computer (its address, its SSH host keys, its RDP certificate), the questions and the sealing of the password all run as the service user. Root only checks the result and writes the files above, with `jq`, from the root-owned `merv-core` script; it runs none of MERV's JavaScript and connects to nothing.
+
 `merv-core doctor --fix` sets all of these. MERV's own tools are also blocked from these files: the file tools can't open them, and a shell command that names one is refused. That guard is only by name. A shell can always reach a file some other way, so if that matters, keep actions off (`merv-core actions off`).
 
 The service runs hardened: it can't gain privileges (no `sudo` from MERV's shell), it has its own `/tmp`, and the system's files are read-only to it. Files it creates are private to the service user.
+
+On top of that, the service sees no other user's home and no `/root`, gets no device files, holds no capabilities, can't create namespaces or raw sockets, and is refused privileged system calls. `merv-core doctor` shows how exposed it is (`systemd-analyze security merv-core`, about 1.5 out of 10; anything from 4 up is marked). If MERV ever fails to start in that sandbox after an update, the update tries the looser one instead and `merv-core doctor` says so; `merv-core units` tries the strict one again.
 
 Settings are in `/etc/merv/network-management.json`: `merv-core network edit` to change them, `merv-core network check` to validate them. The usual one to change is `discovery.networks`, which adds a VPN's routed range, such as `"10.20.0.0/24"`, to what discovery may look at. By default discovery uses the Core's own subnets.
 

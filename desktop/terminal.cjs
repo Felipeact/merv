@@ -32,7 +32,7 @@ function shellCommand(cols, rows, platform = process.platform, env = process.env
  * @param send   (channel, ...args) => void, to the page
  * @param notice (label) => void, a line on this screen
  */
-function makeTerminalHost(send, notice = () => {}) {
+function makeTerminalHost(send, notice = /** @type {(label: string) => void} */ (() => {})) {
   const open = new Map()
 
   return {

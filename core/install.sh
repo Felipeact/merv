@@ -83,7 +83,10 @@ fi
 cd "$APP"
 # The desktop app's Electron is not needed on a server, nor the speech
 # runtime's graphics-card (CUDA) build, whose download can be missing.
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund --loglevel=error
+# No package's own install script runs; the few the Core needs run by name
+# (the same list as merv-core's build).
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm rebuild --loglevel=error esbuild sharp onnxruntime-node
 npm run -s vendor
 npm run -s build
 echo "MERV $(git rev-parse --short HEAD) built."

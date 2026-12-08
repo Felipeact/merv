@@ -146,7 +146,7 @@ export class GuacdConnection extends EventEmitter {
           fail(err)
         }
       })
-      sock.on('error', (err) => {
+      sock.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
         if (stage !== 'done') fail(new Error(err.code === 'ECONNREFUSED' ? 'guacd is not running on the Core (merv-core desktop setup)' : err.message))
         else this.close(err.message)
       })
