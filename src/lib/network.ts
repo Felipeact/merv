@@ -14,6 +14,8 @@ export type NetDevice = {
   addresses: string[]
   mac: string | null
   platform: string | null
+  /** Phone, printer, TV…: guessed from which ports answered. */
+  kind?: string | null
   platformVerified: boolean
   sources: string[]
   networks: string[]

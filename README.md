@@ -77,7 +77,7 @@ and show me what you find".
 
 | App | What it does | What it needs |
 |---|---|---|
-| **Terminal** | A shell on an enrolled computer, over MERV Core's SSH. Audited (who and when, never what is typed) | A computer enrolled with `--ssh`, and `merv-core actions on` |
+| **Terminal** | A shell on MERV Core itself, on a computer with the MERV app open, or on a computer enrolled for SSH. Audited (who and when, never what is typed) | `merv-core actions on`; on a MERV app computer, its tray menu → **Let MERV open a terminal here** (off by default); for SSH, a computer enrolled with `--ssh` |
 | **AI Vision** | Object and face detection on this device; ask MERV about the frame | Your press on TURN ON CAMERA. Nothing is sent until you ask |
 | **MervWeb** | A browser whose pages come through the bridge, scripts removed or sandboxed; search, reader mode, ask about the page | Nothing. Google Programmable Search with a key and engine id, DuckDuckGo otherwise |
 | **Files / Storage** | Browse, preview, edit, upload and download in MERV's workspace and `MERV_FILE_ROOTS`; disk use | Nothing |
@@ -516,12 +516,46 @@ A few things you can say:
 - *"Take a screenshot of my phone."*
 - *"Open my GitHub notifications."*
 
-> **Note on account connectors.** Servers you added through your **claude.ai
-> account** (mail, drive, calendar and other account connectors) are not in `~/.claude.json`,
-> but the CLI fetches them on its own and they join the session from the second
-> turn. The bridge keeps them out by default; set `MERV_ACCOUNT_CONNECTORS=1`
-> to let them in, and `MERV_MCP_SERVERS` to choose which `~/.claude.json`
-> servers MERV gets.
+### Adding connectors
+
+Open **Settings → Connectors** (the gear, top right). From there:
+
+- **Your claude.ai connectors** (Gmail, Calendar, Drive and the rest): add them
+  at claude.ai → Settings → Connectors, signed in with the account MERV uses,
+  then switch **Your claude.ai connectors** on here. They join from the
+  conversation's second question.
+- **Any other MCP server**: **ADD A CONNECTOR**.
+  - **Remote**: its `https://` address, plus a key header if it needs one
+    (for example `Authorization` with `Bearer …`).
+  - **Local**: the command that starts it (for example `npx` with arguments
+    `-y some-mcp-server`), plus a key variable if it needs one.
+
+  Keys are encrypted on the bridge (MERV_HOME/connectors.json, mode 600) and
+  can't be read back.
+- **The servers in Claude Code's `~/.claude.json`** are listed too, and can be
+  switched off for MERV.
+
+Adding or switching on a connector needs actions on (`merv-core actions on`;
+on a computer, the tray menu). Switching off always works. Changes apply to
+the next conversation: reload the page. The audit log records each change,
+never a key. `MERV_MCP_SERVERS` and `MERV_ACCOUNT_CONNECTORS=1` still work as
+the starting point.
+
+### MERV learns
+
+When you correct him ("no, in Celsius"), tell him how you like something
+done, or something fails and he finds what works, MERV saves a one-line
+**lesson**. He follows his newest lessons in every conversation after that.
+Ask "what have you learned?", or open **Settings → Learning** to read them,
+delete any, teach one yourself, or switch learning off.
+
+Lessons change how he works, never what he is allowed to do:
+- they can't hold a password, and can't remove a confirmation;
+- he learns only from what you say and what happens, not from web pages,
+  mail or files.
+
+Facts about you ("I'm vegetarian") go into his memory instead, now without
+your having to say "remember".
 
 ### MERV controls the interface
 

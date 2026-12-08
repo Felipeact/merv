@@ -96,9 +96,11 @@ async function bridge(env) {
 }
 
 const kids = []
-after(() => {
-  for (const k of kids) k.kill()
-  for (const h of homes) rmSync(h, { recursive: true, force: true })
+after(async () => {
+  // Wait for each bridge to exit: one still writing to its home while it is
+  // being deleted made the removal fail with ENOTEMPTY.
+  await Promise.all(kids.map((k) => (k.exitCode !== null || k.signalCode ? null : new Promise((r) => (k.once('exit', r), k.kill())))))
+  for (const h of homes) rmSync(h, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
 test('MERV Core: a desktop terminal gets the lock, the phone does not', async () => {

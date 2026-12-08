@@ -397,7 +397,9 @@ function toLive(html, pageUrl) {
   out = out.replace(/<base\b[^>]*>/gi, '')
   const injected =
     `<base href="${escape(pageUrl)}">` +
-    '<style>html{background:#06101a;color-scheme:dark}' +
+    // White, as any browser defaults to: a dark default turned pages that
+    // set dark text but no background of their own into dark-on-dark.
+    '<style>html{background:#fff}' +
     '::-webkit-scrollbar{width:9px}::-webkit-scrollbar-thumb{background:#19c4c455;border-radius:9px}</style>'
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (h) => `${h}${injected}`)
@@ -444,7 +446,12 @@ export async function renderPage(url, mode, bridgeOrigin) {
     ? "default-src 'none'; img-src https: http: data: blob:; " +
       "style-src 'unsafe-inline' https: http: data:; font-src https: http: data:; " +
       `media-src https: http: data:; script-src 'nonce-${nonce}'; form-action 'none'; ` +
-      "frame-src 'none'; object-src 'none'; base-uri 'none'"
+      // base-uri names the publisher alone: the injected <base> is what lets
+      // relative stylesheets, images and links resolve to it. Blocking it
+      // (as this once did) left every relative URL pointing at the bridge, so
+      // pages came up unstyled and links led nowhere. Scripts stay bound to
+      // the nonce whatever the base says.
+      `frame-src 'none'; object-src 'none'; base-uri ${new URL(page.url).origin}`
     : `default-src 'none'; img-src ${new URL(bridgeOrigin).origin} data:; ` +
       `style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'none'; ` +
       "frame-src 'none'; object-src 'none'; base-uri 'none'"

@@ -30,13 +30,17 @@ export function makeDevices() {
 
   return {
     /** A desktop app said hello on this socket. Returns its id, for `gone`. */
-    add({ name, platform, ask }) {
+    add({ name, platform, ask, terminal = false, term = null }) {
       const id = `d${++seq}`
       all.set(id, {
         id,
         name: String(name ?? 'computer').slice(0, 80) || 'computer',
         platform: String(platform ?? '').slice(0, 20),
         ask,
+        // The app's owner allowed a terminal here (off by default), and the
+        // relay to it over this socket (bridge/server.mjs).
+        terminal: terminal === true,
+        term,
         lastActive: ++tick,
       })
       return id

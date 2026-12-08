@@ -28,6 +28,10 @@ type Frame = {
   panel?: Panel
   blade?: Blade
   op?: string
+  tid?: string
+  d?: string
+  cols?: number
+  rows?: number
   args?: unknown
   id?: string
   ask?: string
@@ -174,6 +178,16 @@ function scheduleReconnect() {
   }, delay)
 }
 
+/** Which socket each terminal on this computer answers on. */
+const termSockets = new Map<string, WebSocket>()
+desktop?.onTerm?.((kind, tid, text, code) => {
+  const ws = termSockets.get(tid)
+  if (!ws) return
+  if (kind === 'end') termSockets.delete(tid)
+  if (ws.readyState !== WebSocket.OPEN) return
+  ws.send(JSON.stringify(kind === 'data' ? { type: 'term-out', tid, d: text } : { type: 'term-end', tid, why: text, code }))
+})
+
 /**
  * One message listener per socket, owning everything that isn't part of a
  * turn. It used to live inside warmBridge, bound to that one socket: after any
@@ -214,6 +228,21 @@ function dispatch(ws: WebSocket) {
         .then((result) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id, ...result }))
         })
+    } else if (msg.type === 'term-open' && typeof msg.tid === 'string') {
+      // The Terminal app, on another screen, opening a shell on this computer
+      // through MERV Core. The app decides whether it may (tray menu).
+      const tid = msg.tid
+      if (!desktop?.termOpen) {
+        ws.send(JSON.stringify({ type: 'term-end', tid, why: 'this MERV app has no terminal', code: 1 }))
+      } else {
+        termSockets.set(tid, ws)
+        desktop.termOpen(tid, Number(msg.cols) || 100, Number(msg.rows) || 30)
+      }
+    } else if (msg.type === 'term-in' && typeof msg.tid === 'string' && typeof msg.d === 'string') {
+      desktop?.termWrite?.(msg.tid, msg.d)
+    } else if (msg.type === 'term-close' && typeof msg.tid === 'string') {
+      termSockets.delete(msg.tid)
+      desktop?.termClose?.(msg.tid)
     } else if (msg.type === 'checks' && Array.isArray(msg.items)) {
       checks = { items: msg.items, done: !!msg.done }
       onChecks?.(checks.items, checks.done)

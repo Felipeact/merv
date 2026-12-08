@@ -508,8 +508,8 @@ Two calls: action "start" with a title, the moment you begin (the scan animates 
 
       tool(
         'ui_open_app',
-        `Open one of MERV's apps in a window on the user's screen: terminal, web (MervWeb: arg is a web address or search words), vision (camera — only when the user asks), files, spotify, video (arg: what to search), map (arg: a place), mail, comms, code, analyzer, monitor, security, storage, vault, chronos (arg: e.g. "timer 10m"), weather (arg: a city), power, sync, favorites, memory, tasks, calendar, network, settings, or close (arg: the app to close).
-"Open the terminal", "show me the map of Lisbon", "search the web for…", "open my files", "set a 5 minute timer".`,
+        `Open one of MERV's apps in a window on the user's screen: terminal (arg: which computer — "core" for MERV's own server, or a computer's name; the user types in it, not you), web (MervWeb: arg is a web address or search words), vision (camera — only when the user asks), files, spotify, video (arg: what to search), map (arg: a place), mail, comms, code, analyzer, monitor, security, storage, vault, chronos (arg: e.g. "timer 10m"), weather (arg: a city), power, sync, favorites, memory, tasks, calendar, network, settings, or close (arg: the app to close).
+"Open the terminal", "open your terminal" (arg core), "open a terminal on the office PC" (arg office pc), "show me the map of Lisbon", "search the web for…", "open my files", "set a 5 minute timer".`,
         {
           app: z.enum(['terminal', 'web', 'vision', 'files', 'spotify', 'video', 'map', 'mail', 'comms', 'code', 'analyzer', 'monitor', 'security', 'storage', 'vault', 'chronos', 'weather', 'power', 'sync', 'favorites', 'memory', 'tasks', 'calendar', 'network', 'settings', 'apps', 'close']),
           arg: z.string().max(500).optional(),

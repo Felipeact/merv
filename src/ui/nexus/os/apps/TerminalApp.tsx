@@ -6,11 +6,14 @@ import '@xterm/xterm/css/xterm.css'
 import { net, type NetDevice } from '../../../../lib/network'
 import { usePhone } from '../../data'
 import { mono, raj } from '../../theme'
-import { bridgeWs, post } from '../api'
+import { bridgeWs, get, post } from '../api'
 import { Bar, Btn, Empty, Err, Spin, useLoad } from '../ui'
 import type { AppProps } from '../registry'
 
 type Ticket = { ticket: string; device: string; user: string; platform: string | null }
+type Targets = { writes: boolean; core: boolean; apps: { id: string; name: string; platform: string | null; allowed: boolean }[] }
+/** Somewhere a shell can open: MERV Core, a computer with the MERV app, or one enrolled for SSH. */
+type Target = { id: string; name: string; kind: 'core' | 'app' | 'ssh'; detail: string; ready: boolean; why?: string }
 
 /** Keys a phone keyboard doesn't have. */
 const KEYS: [string, string][] = [
@@ -29,14 +32,29 @@ const KEYS: [string, string][] = [
 ]
 
 /**
- * A shell on an enrolled computer, typed into here, through MERV Core's SSH
- * (bridge/terminal.mjs). Only computers enrolled with command access, and
- * only while the Core allows actions.
+ * A shell, typed into here (bridge/terminal.mjs): on MERV Core itself, on a
+ * computer with the MERV app open whose owner turned the Terminal on there,
+ * or on a computer enrolled with SSH and command access. Only while the Core
+ * allows actions.
  */
 export default function TerminalApp({ arg }: AppProps) {
   const phone = usePhone()
   const state = useLoad(() => net.state(), [])
-  const usable = (state.data?.devices ?? []).filter((d) => d.enrolled?.ssh && d.enrolled.allowCommands)
+  const where = useLoad(() => get<Targets>('/net/terminals').catch(() => null), [])
+  const usable: Target[] = [
+    ...(where.data?.core ? [{ id: 'core', name: 'MERV Core', kind: 'core' as const, detail: 'this server', ready: true }] : []),
+    ...(where.data?.apps ?? []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      kind: 'app' as const,
+      detail: 'MERV app',
+      ready: a.allowed,
+      why: a.allowed ? undefined : `The Terminal is off on ${a.name}. Turn it on there: MERV tray menu → Let MERV open a terminal here.`,
+    })),
+    ...(state.data?.devices ?? [])
+      .filter((d: NetDevice) => d.enrolled?.ssh && d.enrolled.allowCommands)
+      .map((d: NetDevice) => ({ id: d.id, name: d.name, kind: 'ssh' as const, detail: `ssh · ${d.enrolled?.ssh?.user ?? ''}${d.status === 'online' ? '' : ' (offline)'}`, ready: true })),
+  ]
   const [pick, setPick] = useState<string>('')
   const [live, setLive] = useState<Ticket | null>(null)
   const [busy, setBusy] = useState(false)
@@ -54,7 +72,7 @@ export default function TerminalApp({ arg }: AppProps) {
     setPick(d.id)
   }, [usable, arg, pick])
 
-  async function connect(d: NetDevice) {
+  async function connect(d: Target) {
     setBusy(true)
     setError(null)
     setEnded(null)
@@ -122,8 +140,12 @@ export default function TerminalApp({ arg }: AppProps) {
     term.current?.focus()
   }
 
-  if (state.loading && !state.data) return <Spin label="READING THE NETWORK" />
-  const writes = state.data?.writes
+  if (state.loading && !state.data && where.loading) return <Spin label="READING THE NETWORK" />
+  const writes = where.data?.writes ?? state.data?.writes
+  const reload = () => {
+    state.reload()
+    where.reload()
+  }
   const chosen = usable.find((d) => d.id === pick)
 
   return (
@@ -134,7 +156,8 @@ export default function TerminalApp({ arg }: AppProps) {
           {usable.length === 0 && <option value="">No computers with a terminal</option>}
           {usable.map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name} {d.enrolled?.ssh ? `· ${d.enrolled.ssh.user}` : ''} {d.status === 'online' ? '' : '(offline)'}
+              {d.name} · {d.detail}
+              {d.ready ? '' : ' (terminal off)'}
             </option>
           ))}
         </select>
@@ -143,27 +166,27 @@ export default function TerminalApp({ arg }: AppProps) {
             <PlugZap size={13} /> DISCONNECT
           </Btn>
         ) : (
-          <Btn onClick={() => chosen && void connect(chosen)} disabled={!chosen || busy || !writes}>
+          <Btn onClick={() => chosen && void connect(chosen)} disabled={!chosen || busy || !writes || !chosen.ready}>
             <Plug size={13} /> {busy ? 'CONNECTING…' : 'CONNECT'}
           </Btn>
         )}
-        <Btn tone="ghost" small onClick={state.reload} title="Refresh">
+        <Btn tone="ghost" small onClick={reload} title="Refresh">
           <RefreshCw size={13} />
         </Btn>
         {live && (
-          <span className="ap-live" style={{ ...mono }}>
+          <span className="ap-live-tag" style={{ ...mono }}>
             ● {live.user}@{live.device}
           </span>
         )}
       </Bar>
-      <Err text={error ?? state.error} />
+      <Err text={error || (chosen && !chosen.ready && chosen.why) || state.error} />
       {!writes && (
         <Err text="The Terminal needs actions on. On the Core: merv-core actions on" />
       )}
       {usable.length === 0 && !live && (
         <Empty icon={<TermIcon size={30} />} title="No computer has a terminal yet" sub="ON THE CORE: merv-core enroll office-pc 192.168.1.25 --platform windows --ssh admin">
           <small style={{ ...raj, opacity: 0.6, maxWidth: 420, textAlign: 'center' }}>
-            A terminal opens on computers enrolled with SSH and command access. Every session is in the audit log (who and when; never what is typed).
+            A terminal opens on MERV Core, on computers with the MERV app (turn it on in their tray menu), and on computers enrolled with SSH and command access. Every session is in the audit log (who and when; never what is typed).
           </small>
         </Empty>
       )}

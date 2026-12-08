@@ -30,7 +30,9 @@ const ACCESS: Record<Access, { label: string; short: string; tone: string; rank:
 const SERVICE_NAME: Record<string, string> = { ssh: 'SSH', windowsOpenSSH: 'Windows OpenSSH', rdp: 'RDP', vnc: 'VNC', vpn: 'VPN ranges' }
 
 const OS: Record<string, string> = { windows: 'Windows', mac: 'Mac', linux: 'Linux', ios: 'iPhone/iPad', android: 'Android' }
-const osOf = (d: NetDevice) => (d.platform ? `${OS[d.platform] ?? d.platform}${d.platformVerified ? '' : '?'}` : 'Unknown OS')
+const KIND: Record<string, string> = { phone: 'Phone or tablet?', printer: 'Printer?', speaker: 'Speaker?', 'tv or speaker': 'TV or speaker?', router: 'Router?', computer: 'Computer?' }
+const osOf = (d: NetDevice) =>
+  d.platform ? `${OS[d.platform] ?? d.platform}${d.platformVerified ? '' : '?'}` : d.kind ? (KIND[d.kind] ?? `${d.kind}?`) : 'Unknown device'
 const mainAddress = (d: NetDevice) => d.addresses.find((a) => !a.includes(':')) ?? d.addresses[0] ?? '—'
 
 type Filter = 'all' | 'control' | 'managed' | 'service' | 'seen'

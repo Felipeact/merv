@@ -12,6 +12,8 @@
  *                            app control is off (desktop/device.cjs)
  *   deviceOp(op, args)     — open, list or close apps here, asked by the brain
  *                            over the page's socket (bridge/devices.mjs)
+ *   termOpen/termWrite/termClose/onTerm — a shell here, for the Terminal
+ *                            app, when the tray menu allows it
  *   onWindowShown(fn)      — the window was shown or hidden. The page can't
  *                            tell by itself: with background throttling off
  *                            (so MERV hears his name from the tray) Chromium
@@ -37,6 +39,21 @@ contextBridge.exposeInMainWorld('mervDesktop', {
   },
   deviceOp(op, args) {
     return ipcRenderer.invoke('device:op', String(op ?? ''), args ?? {})
+  },
+  // A terminal here, relayed for the Terminal app (desktop/terminal.cjs).
+  termOpen(tid, cols, rows) {
+    ipcRenderer.send('term:open', String(tid ?? ''), Number(cols) || 100, Number(rows) || 30)
+  },
+  termWrite(tid, d) {
+    ipcRenderer.send('term:in', String(tid ?? ''), String(d ?? ''))
+  },
+  termClose(tid) {
+    ipcRenderer.send('term:close', String(tid ?? ''))
+  },
+  onTerm(fn) {
+    if (typeof fn !== 'function') return
+    ipcRenderer.on('term:data', (_event, tid, d) => fn('data', String(tid), String(d ?? '')))
+    ipcRenderer.on('term:end', (_event, tid, why, code) => fn('end', String(tid), String(why ?? ''), Number(code) || 0))
   },
   installUpdate() {
     return ipcRenderer.invoke('update:install')

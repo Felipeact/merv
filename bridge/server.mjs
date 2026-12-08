@@ -15,6 +15,7 @@
  *   node bridge/server.mjs
  */
 
+import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
@@ -39,7 +40,8 @@ import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { makeTerminals } from './terminal.mjs'
-import { dashServer, handleDash, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
+import { makeConnectors } from './connectors.mjs'
+import { dashServer, handleDash, lessons as LESSONS, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -312,26 +314,20 @@ function configuredServers() {
 }
 
 /**
- * Which of those MERV actually gets.
- *
- * Every server in your Claude Code config is a server a voice agent that reads
- * the open web can be talked into calling, so "all of them" is a poor default
- * for anyone whose config has grown. MERV_MCP_SERVERS names the ones to hand
- * over, comma separated; unset keeps the old behaviour of passing everything
- * configured, and an empty value passes none.
+ * Which servers MERV gets (connectors.mjs): Claude Code's, narrowed by
+ * MERV_MCP_SERVERS when set (every server in that config is one a voice agent
+ * that reads the open web can be talked into calling), minus any switched off
+ * in Settings → Connectors, plus the ones added there. Read for each new
+ * conversation, so a change applies without restarting MERV.
  */
-function allowedServers(all, list) {
-  if (list === undefined) return all
-  const wanted = new Set(
-    list
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  )
-  return Object.fromEntries(Object.entries(all).filter(([name]) => wanted.has(name)))
-}
-
-const MCP_SERVERS = allowedServers(configuredServers(), process.env.MERV_MCP_SERVERS)
+const CONNECTORS = makeConnectors({
+  file: join(MERV_HOME, 'connectors.json'),
+  keyPath: SECRET_PATHS.key,
+  claudeServers: configuredServers,
+  allowList: process.env.MERV_MCP_SERVERS,
+  accountDefault: process.env.MERV_ACCOUNT_CONNECTORS === '1',
+})
+const mcpServers = () => CONNECTORS.servers()
 
 /** The computers MERV can open apps on: every desktop app connected to this
  *  bridge, whichever conversation asks (bridge/devices.mjs). */
@@ -417,6 +413,7 @@ const handleNetwork = makeNetworkHttp({
   sessions: SESSIONS,
   audit: AUDIT,
   terminals: TERMINALS,
+  devices: DEVICES,
   allowWrites: ALLOW_WRITES,
   authorize: (req, path) => NET_GUARD.authorize(principal(req), { what: `the Network & Devices page (${path})` }),
   security: netSecurity,
@@ -470,7 +467,6 @@ const withLogin = (who, req) => {
  * strictMcpConfig limits the session to the servers passed below. Set
  * MERV_ACCOUNT_CONNECTORS=1 to let the account's connectors in as well.
  */
-const ACCOUNT_CONNECTORS = process.env.MERV_ACCOUNT_CONNECTORS === '1'
 
 /**
  * The tool policy lives in policy.mjs so it can be tested on its own. Bound to
@@ -582,7 +578,12 @@ const PROMPT_DASH = `The command centre:
   schedule", "meeting at" → \`schedule_add\`. Work dates out from today's date;
   never ask what day it is.
 - "Remember that…" → \`memory_save\`, one fact per call. Before answering anything
-  about the user themselves, check \`memory_search\`.
+  about the user themselves, check \`memory_search\`. A lasting preference they
+  state ("I'm vegetarian", "I work nights") is saved too, without being asked.
+- You get better by learning. When they correct you, say how they like something
+  done, or something failed and you found what works, call \`lesson_learn\` with
+  one sentence on what to do next time, then carry on; don't announce it.
+  "What have you learned?" → \`lesson_list\`. "Forget that lesson" → \`lesson_forget\`.
 - A "briefing", "status" or "what's on" request → \`dashboard_status\` first, then
   speak the three things that matter most.
 
@@ -768,6 +769,7 @@ const SYSTEM_PROMPT = () => [
   PROMPT_CORE,
   `Right now it is ${new Date().toString()}.\n\n`,
   promptProfile(),
+  LESSONS.prompt(),
   PROMPT_DASH,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
@@ -1183,7 +1185,7 @@ const handleRequest = async (req, res) => {
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
   if (
     await handleDash(req, res, cors, {
-      mcpServers: MCP_SERVERS,
+      mcpServers: mcpServers(),
       roots: [
         WORKSPACE,
         ...(process.env.MERV_FILE_ROOTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -1193,8 +1195,8 @@ const handleRequest = async (req, res) => {
         effort: EFFORT,
         writes: ALLOW_WRITES,
         disabled: [...DISABLED],
-        mcpServers: Object.keys(MCP_SERVERS),
-        accountConnectors: ACCOUNT_CONNECTORS,
+        mcpServers: Object.keys(mcpServers()),
+        accountConnectors: CONNECTORS.account(),
         voice: elevenKey() ? 'ElevenLabs' : 'Browser',
         home: MERV_HOME,
         workspace: WORKSPACE,
@@ -1390,11 +1392,18 @@ const handleRequest = async (req, res) => {
       })
       return res.end(
         `<!doctype html><meta charset="utf-8"><style>
-           body{margin:0;padding:26px;background:transparent;color:#7fb6bf;
+           html{background:#06101a}
+           body{margin:0;padding:26px;background:#06101a;color:#7fb6bf;
                 font:400 13px/1.6 ui-monospace,monospace}
            b{color:#cfe9ee;font-weight:500;display:block;margin-bottom:6px}
          </style><b>This page could not be opened.</b>${
            String(err?.message ?? 'unknown error').replace(/[<&]/g, '')
+         }${
+           // 403/429 here is nearly always the site's bot protection turning
+           // the bridge away; the visitor's own browser usually gets in.
+           /said (401|403|429)/.test(err?.message ?? '')
+             ? '<p>The site turned MERV away (it blocks automated visits). Open it in your own browser with the ↗ button below.</p>'
+             : ''
          }`,
       )
     }
@@ -1629,8 +1638,8 @@ console.log(`[merv] model ${MODEL} · effort ${EFFORT}`)
 console.log(`[merv] command centre data in ${MERV_HOME}`)
 startDashboard()
 console.log(
-  `[merv] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
-    (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),
+  `[merv] MCP servers from config: ${Object.keys(mcpServers()).join(', ') || 'none'}` +
+    (CONNECTORS.account() ? ' · account connectors ON' : ' · account connectors off'),
 )
 console.log(
   `[merv] writes ${ALLOW_WRITES ? 'ENABLED' : 'disabled'}` +
@@ -1699,6 +1708,10 @@ function osHandler() {
     devices: DEVICES,
     vault: VAULT,
     ask: answerText,
+    connectors: CONNECTORS,
+    lessons: LESSONS,
+    writes: ALLOW_WRITES,
+    audit: AUDIT,
     originOk: (req) => Boolean(req.headers.origin) && originAllowed(req.headers.origin),
   })
   return handleOs
@@ -1734,7 +1747,7 @@ async function answerText(question, { mode = 'general', image = null } = {}) {
       prompt: once(),
       options: {
         mcpServers: {
-          ...MCP_SERVERS,
+          ...mcpServers(),
           merv_dash: dashServer(),
           ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'the MERV apps', tailnet: () => readTailnet() }) }),
         },
@@ -1742,6 +1755,7 @@ async function answerText(question, { mode = 'general', image = null } = {}) {
           PROMPT_CORE,
           `Right now it is ${new Date().toString()}.\n\n`,
           promptProfile(),
+          LESSONS.prompt(),
           PROMPT_DASH,
           PROMPT_TOOLS,
           'RIGHT NOW: TEXT ON A SCREEN. This answer is read, not spoken: markdown, lists and code blocks are welcome; length should fit the question.\n\n',
@@ -1795,7 +1809,7 @@ async function answerHeadless(question, { actions = false, wear = 'phone', netAu
         // No display, interface, camera, browser or phone tools: every one of
         // them draws on, or asks, a page that is not open.
         mcpServers: {
-          ...MCP_SERVERS,
+          ...mcpServers(),
           merv_dash: dashServer(),
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
@@ -1866,7 +1880,7 @@ function baseOptions() {
     // The cost is that MCP servers stop being discovered too, which is why
     // mcpServers above passes them in by hand.
     settingSources: [],
-    strictMcpConfig: !ACCOUNT_CONNECTORS,
+    strictMcpConfig: !CONNECTORS.account(),
     // Stated explicitly, and it has to be.
     //
     // With no `model` here the SDK falls back to its own default, which on
@@ -2009,7 +2023,7 @@ wss.on('connection', (socket, req) => {
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.
   socket.send(
-    JSON.stringify({ type: 'ready', servers: Object.keys(MCP_SERVERS) }),
+    JSON.stringify({ type: 'ready', servers: Object.keys(mcpServers()) }),
   )
 
   /** Resolves the pending user message into the SDK's input generator. */
@@ -2067,6 +2081,28 @@ wss.on('connection', (socket, req) => {
   /** This conversation's device tools, to stop a live view when it closes. */
   let devicesHere = null
 
+  /**
+   * Terminals on this socket's computer (the Terminal app, through
+   * bridge/terminal.mjs). The app runs the shell (desktop/terminal.cjs); this
+   * passes keystrokes down and output back, and keeps none of either.
+   */
+  const relayed = new Map()
+  const termRelay = {
+    open({ cols, rows }) {
+      const tid = randomUUID()
+      const t = { data: () => {}, done: () => {} }
+      relayed.set(tid, t)
+      send({ type: 'term-open', tid, cols, rows })
+      return {
+        onData: (fn) => (t.data = fn),
+        onEnd: (fn) => (t.done = fn),
+        write: (d) => send({ type: 'term-in', tid, d }),
+        kill: () => {
+          if (relayed.delete(tid)) send({ type: 'term-close', tid })
+        },
+      }
+    },
+  }
   const ask = (kind, args, timeoutMs = 20_000) =>
     new Promise((resolve, reject) => {
       if (socket.readyState !== socket.OPEN) {
@@ -2184,7 +2220,7 @@ wss.on('connection', (socket, req) => {
       // lands on screen directly — which is also why this object is built per
       // connection rather than once.
       mcpServers: {
-        ...MCP_SERVERS,
+        ...mcpServers(),
         merv: displayServer(
           (panel) => send({ type: 'panel', panel }),
           (blade) => send({ type: 'blade', blade }),
@@ -2418,8 +2454,20 @@ wss.on('connection', (socket, req) => {
     if (msg.type === 'device-hello') {
       // A desktop app, offering this computer to act on.
       if (deviceId) DEVICES.gone(deviceId)
-      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask })
+      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask, terminal: msg.terminal === true, term: termRelay })
       console.log(`[merv] computer connected: ${msg.name} (${msg.platform})`)
+      return
+    }
+
+    // The desktop app's side of a terminal opened through it (termRelay).
+    if ((msg.type === 'term-out' || msg.type === 'term-end') && typeof msg.tid === 'string') {
+      const t = relayed.get(msg.tid)
+      if (!t) return
+      if (msg.type === 'term-out' && typeof msg.d === 'string') t.data(msg.d)
+      if (msg.type === 'term-end') {
+        relayed.delete(msg.tid)
+        t.done(String(msg.why ?? 'shell exited').slice(0, 80), Number(msg.code) || 0)
+      }
       return
     }
 
@@ -2482,6 +2530,8 @@ wss.on('connection', (socket, req) => {
   })
 
   socket.on('close', () => {
+    for (const t of relayed.values()) t.done('the MERV app disconnected')
+    relayed.clear()
     devicesHere?.stopLive?.()
     if (deviceId) DEVICES.gone(deviceId)
     noteSession(-1)

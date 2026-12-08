@@ -49,6 +49,7 @@ const path = require('node:path')
 const { makeUpdates } = require('./updates.cjs')
 const core = require('./core.cjs')
 const { makeDevice } = require('./device.cjs')
+const { makeTerminalHost } = require('./terminal.cjs')
 const { makeOverlay } = require('./overlay.cjs')
 
 const ROOT = app.getAppPath()
@@ -81,6 +82,9 @@ const DEFAULTS = {
   core: '',
   // Let MERV open, list and close apps on this computer (desktop/device.cjs).
   device: true,
+  // Let the Terminal app open a shell on this computer (desktop/terminal.cjs).
+  // Off until you turn it on: a shell here can do anything you can.
+  terminal: false,
 }
 
 function readSettings() {
@@ -218,7 +222,29 @@ const exactlyOurPage = (event) => {
 }
 ipcMain.handle('device:info', (event) => {
   if (!exactlyOurPage(event) || !settings.device) return null
-  return device.info()
+  return { ...device.info(), terminal: settings.terminal === true }
+})
+
+/** Terminals on this computer, relayed by the page (desktop/terminal.cjs). */
+const terminalHost = makeTerminalHost(
+  (channel, ...args) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
+  },
+  (label) => void (overlay ??= makeOverlay()).point(null, label),
+)
+ipcMain.on('term:open', (event, tid, cols, rows) => {
+  if (!exactlyOurPage(event)) return
+  if (!settings.device || !settings.terminal) {
+    event.sender.send('term:end', String(tid ?? ''), 'the Terminal is off on this computer (MERV tray menu)', 1)
+    return
+  }
+  terminalHost.open(tid, cols, rows)
+})
+ipcMain.on('term:in', (event, tid, d) => {
+  if (exactlyOurPage(event) && settings.terminal) terminalHost.write(tid, d)
+})
+ipcMain.on('term:close', (event, tid) => {
+  if (exactlyOurPage(event)) terminalHost.close(tid)
 })
 ipcMain.handle('device:op', async (event, op, args) => {
   if (!exactlyOurPage(event)) return { error: 'not available' }
@@ -1164,6 +1190,32 @@ function refreshTray() {
             win?.webContents.reload()
           },
         },
+        {
+          label: 'Let MERV open a terminal here',
+          type: 'checkbox',
+          checked: settings.terminal,
+          click: async (item) => {
+            if (item.checked) {
+              const { response } = await dialog.showMessageBox({
+                type: 'warning',
+                buttons: ['Turn on', 'Cancel'],
+                defaultId: 1,
+                cancelId: 1,
+                message: 'Let MERV open a terminal on this computer?',
+                detail:
+                  'The Terminal app on your MERV screens (your phone too) will be able to open a shell here, ' +
+                  'running as you. Only people allowed to manage computers on MERV Core can, only while it allows actions, ' +
+                  'and a notice shows here each time. Turn it off here at any time.',
+              })
+              if (response !== 0) {
+                item.checked = false
+                return
+              }
+            } else terminalHost.closeAll()
+            saveSettings({ terminal: item.checked })
+            win?.webContents.reload()
+          },
+        },
         ...(process.platform === 'win32'
           ? [
               {
@@ -1208,7 +1260,10 @@ app.on('before-quit', () => {
   stopServe()
   stopBridge()
 })
-app.on('will-quit', () => globalShortcut.unregisterAll())
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+  terminalHost.closeAll()
+})
 // Hidden windows count as open; MERV quits only from the tray.
 app.on('window-all-closed', () => {})
 
