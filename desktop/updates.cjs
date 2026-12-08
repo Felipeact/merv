@@ -111,7 +111,18 @@ function makeUpdates({ log, onChange }) {
 
     set({ status: 'downloading', progress: 0, error: null })
     try {
-      await updater.downloadUpdate()
+      try {
+        await updater.downloadUpdate()
+      } catch (err) {
+        // A release replaced mid-download leaves a file that does not match the
+        // checksum. Read latest.yml again and fetch once more before giving up.
+        if (!/sha512 checksum mismatch/i.test(String(err?.message ?? err))) throw err
+        log('[update] checksum mismatch; checking again and retrying once')
+        const r = await updater.checkForUpdates()
+        if (r?.updateInfo?.version) set({ latest: r.updateInfo.version })
+        set({ progress: 0 })
+        await updater.downloadUpdate()
+      }
     } catch (err) {
       log(`[update] download failed: ${err?.stack ?? err}`)
       set({ status: 'available', error: short(err) })

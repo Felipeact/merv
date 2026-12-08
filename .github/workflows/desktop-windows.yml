@@ -53,21 +53,42 @@ jobs:
             release/MERV-Setup.exe.blockmap
             release/latest.yml
           retention-days: 14
+      # Only main publishes, so two branches never race for the one release.
+      # The release is never deleted: the installer goes up under its own
+      # versioned name first, and latest.yml (which points at it) last. An app
+      # that is mid-download keeps reading a file nobody replaces, so its
+      # checksum still matches. MERV-Setup.exe stays as the plain download link.
       - name: Publish as the desktop-latest release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete desktop-latest --yes --cleanup-tag || true
+          set -euo pipefail
           test -f release/latest.yml
           VERSION=$(npm pkg get version | tr -d '"')
-          gh release create desktop-latest release/MERV-Setup.exe release/MERV-Setup.exe.blockmap release/latest.yml \
-            --prerelease \
-            --target "$GITHUB_SHA" \
-            --title "MERV for Windows $VERSION" \
-            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Download MERV-Setup.exe and run it. Once installed, MERV updates itself from here: it asks first. Windows SmartScreen warns because the app is not signed: More info, then Run anyway."
-
+          NAMED="MERV-Setup-$VERSION.exe"
+          cp release/MERV-Setup.exe "release/$NAMED"
+          cp release/MERV-Setup.exe.blockmap "release/$NAMED.blockmap"
+          sed -i "s/MERV-Setup\.exe/$NAMED/g" release/latest.yml
+          grep -q "$NAMED" release/latest.yml
+          TITLE="MERV for Windows $VERSION"
+          NOTES="Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Download MERV-Setup.exe and run it. Once installed, MERV updates itself from here: it asks first. Windows SmartScreen warns because the app is not signed: More info, then Run anyway."
+          if ! gh release view desktop-latest >/dev/null 2>&1; then
+            gh release create desktop-latest --prerelease --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          fi
+          gh release upload desktop-latest "release/$NAMED" "release/$NAMED.blockmap" --clobber
+          gh release upload desktop-latest release/latest.yml --clobber
+          gh release upload desktop-latest release/MERV-Setup.exe release/MERV-Setup.exe.blockmap --clobber
+          gh release edit desktop-latest --title "$TITLE" --notes "$NOTES"
+          # Keep the three newest versioned installers (older apps update from
+          # their blockmaps); drop the rest.
+          gh release view desktop-latest --json assets --jq '.assets[].name' \
+            | { grep -E '^MERV-Setup-[0-9.]+\.exe$' || true; } | sort -t. -k3 -n | head -n -3 \
+            | while read -r old; do
+                gh release delete-asset desktop-latest "$old" --yes || true
+                gh release delete-asset desktop-latest "$old.blockmap" --yes || true
+              done
   tests:
     runs-on: windows-latest
     steps:
