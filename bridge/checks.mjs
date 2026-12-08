@@ -74,6 +74,9 @@ function withTimeout(p, ms) {
  * `isClosed` stops it early when the socket goes. Resolves with the final
  * list; never throws, because a check that cannot run is a line that says so,
  * not a broken connection.
+ * @param {any} session
+ * @param {(msg: object) => void} send
+ * @param {{ isClosed?: () => boolean, onBrain?: (ok: boolean) => void, deadlineMs?: number, pollMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
  */
 export async function runChecks(
   session,

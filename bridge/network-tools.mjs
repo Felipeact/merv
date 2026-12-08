@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { ACCESS_LABEL } from './remote-inventory.mjs'
 import { describeMetrics } from './remote-access.mjs'
+import { TEXT, IMAGE } from './blocks.mjs'
 
 /**
  * merv_network: the user's devices beyond the ones running MERV.
@@ -13,8 +14,8 @@ import { describeMetrics } from './remote-access.mjs'
  * remote_terminal and remote_desktop_input exist only when MERV's actions are on.
  */
 
-const ok = (text) => ({ content: [{ type: 'text', text }] })
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const ok = (text) => ({ content: [{ type: TEXT, text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })
 
 const OS_NAME = { windows: 'Windows', mac: 'Mac', linux: 'Linux', ios: 'iPhone/iPad', android: 'Android' }
 const osOf = (r) => (r.platform ? `${OS_NAME[r.platform] ?? r.platform}${r.platformVerified ? '' : '?'}` : 'unknown OS')
@@ -329,8 +330,8 @@ export function networkServer({ network, access, desktop = null, sessions, allow
           if (x.error) return refuse(x.error)
           return {
             content: [
-              { type: 'text', text: `Done on ${r.name}. Its screen now (${x.shot.width}×${x.shot.height}):` },
-              { type: 'image', data: x.shot.data.toString('base64'), mimeType: x.shot.mimeType },
+              { type: TEXT, text: `Done on ${r.name}. Its screen now (${x.shot.width}×${x.shot.height}):` },
+              { type: IMAGE, data: x.shot.data.toString('base64'), mimeType: x.shot.mimeType },
             ],
           }
         },

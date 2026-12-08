@@ -35,7 +35,7 @@ export function findTailscale() {
 
 /**
  * This computer's tailnet name, or why there isn't one.
- * @returns {{ bin: string, name: string } | { problem: string[] }}
+ * @returns {{ bin?: string, name?: string, problem?: string[] }}
  */
 export function tailnetName() {
   const bin = findTailscale()

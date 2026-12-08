@@ -221,7 +221,7 @@ async function enroll(args) {
     enrolledBy: process.env.SUDO_USER || process.env.USER || 'administrator',
     allowCommands: !f['no-commands'],
     ...(f.ssh ? { ssh: { user: f.ssh, port: Number(f['ssh-port'] ?? 22) } } : {}),
-    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp, user: f['rdp-user'], ...(f['rdp-domain'] ? { domain: f['rdp-domain'] } : {}) } } : {}),
+    ...(f.rdp ? { rdp: { port: f.rdp === true ? 3389 : f.rdp, user: f['rdp-user'], certificate: /** @type {string | undefined} */ (undefined), ...(f['rdp-domain'] ? { domain: f['rdp-domain'] } : {}) } } : {}),
     ...(f.vnc ? { vnc: { port: f.vnc === true ? 5900 : f.vnc, ...(f['vnc-user'] ? { user: f['vnc-user'] } : {}) } } : {}),
   }
   const checked = parseComputers([entry])

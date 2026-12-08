@@ -80,7 +80,7 @@ export function rdpCertificate(host, port = 3389, { timeoutMs = 8000 } = {}) {
       tls.once('error', (err) => finish({ error: `TLS with the RDP server failed: ${err.message}` }))
     }
     sock.on('data', onData)
-    sock.once('error', (err) =>
+    sock.once('error', (/** @type {NodeJS.ErrnoException} */ err) =>
       finish({ error: err.code === 'ECONNREFUSED' ? 'nothing is listening on the RDP port' : err.code === 'ECONNRESET' ? 'the connection was reset (is that port really RDP?)' : err.message }),
     )
     sock.connect(port, host, () => sock.write(X224_CR))
@@ -220,6 +220,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
     sessions.end(d.session.id, reason)
   }
 
+  /** @param {any} record @param {{ protocol?: string, identity?: string }} [opts] */
   async function start(record, { protocol, identity = 'MERV' } = {}) {
     const existing = desktops.get(record.id)
     if (existing && !existing.ended && (!protocol || existing.protocol === protocol)) {
@@ -334,6 +335,7 @@ export function makeRemoteDesktop({ network, sessions, audit, config, vet = vetH
     start,
     prepare,
 
+    /** @param {any} record @param {{ protocol?: string, identity?: string, maxWidth?: number }} [opts] */
     async screenshot(record, { protocol, identity, maxWidth } = {}) {
       const s = await start(record, { protocol, identity })
       if (s.error) return s

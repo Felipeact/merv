@@ -38,6 +38,7 @@ export const PATHS = Object.freeze({
 // ---------------------------------------------------------------------------
 // Redaction.
 
+/** @type {[RegExp, string][]} */
 const SECRET_PATTERNS = [
   // key=value and key: value for the usual names.
   [/\b(pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth)\b(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1$2[redacted]'],

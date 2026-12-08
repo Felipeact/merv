@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { TEXT } from './blocks.mjs'
 
 /**
  * The phone: Apple Shortcuts, run on whatever iPhone (or Mac) the interface is
@@ -91,5 +92,5 @@ export function parseShortcuts(raw) {
     .filter((s) => s.name)
 }
 
-const ok = (text) => ({ content: [{ type: 'text', text }] })
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const ok = (text) => ({ content: [{ type: TEXT, text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })

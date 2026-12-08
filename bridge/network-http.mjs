@@ -82,8 +82,8 @@ export function makeNetworkHttp({
   devices = null,
   allowWrites = false,
   who: page = 'the dashboard',
-  readBody,
-  authorize = async () => ({ ok: true, who: 'the Core itself', login: null }),
+  readBody = /** @type {((req: any) => Promise<any>) | null} */ (null),
+  authorize = async (/** @type {any} */ _req, /** @type {string} */ _path) => /** @type {{ ok: boolean, who?: string, login?: string | null, error?: string }} */ ({ ok: true, who: 'the Core itself', login: null }),
   security = async () => null,
 }) {
   async function body(req) {

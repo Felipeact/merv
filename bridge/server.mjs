@@ -17,7 +17,11 @@
 
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk'
+
+// The SDK's option and message types are narrower than the shapes built here
+// (plain objects, string literals): checked by its own runtime, not by tsc.
+const query = /** @type {(args: any) => any} */ (sdkQuery)
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { phoneServer } from './phone.mjs'
@@ -1570,7 +1574,7 @@ const handleRequest = async (req, res) => {
         res.writeHead(upstream.status, cors)
         return res.end(await upstream.text())
       }
-      const data = await upstream.json()
+      const data = /** @type {any} */ (await upstream.json())
       res.writeHead(200, { ...cors, 'content-type': 'application/json' })
       return res.end(JSON.stringify({ text: (data.text ?? '').trim() }))
     } catch (err) {
@@ -1626,7 +1630,7 @@ const wss = new WebSocketServer({
 // A port someone else holds is the commonest reason the bridge won't start, and
 // Node's default is an unhandled 'error' event and a stack trace. Say it plainly
 // and exit non-zero, so a launcher knows the brain never came up.
-server.on('error', (err) => {
+server.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
   console.error(
     err.code === 'EADDRINUSE'
       ? `[merv] port ${PORT} on ${HOST} is already in use — stop whatever holds it or set MERV_BRIDGE_PORT`
@@ -1634,10 +1638,10 @@ server.on('error', (err) => {
   )
   process.exit(1)
 })
-await new Promise((resolve) => server.listen(PORT, HOST, resolve))
+await new Promise((/** @type {(v?: unknown) => void} */ resolve) => server.listen(PORT, HOST, () => resolve()))
 
 const LOOPBACK = HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost'
-const bound = server.address()
+const bound = /** @type {import('node:net').AddressInfo} */ (server.address())
 console.log(
   `[merv] bridge listening on ws://${bound.family === 'IPv6' ? `[${bound.address}]` : bound.address}:${bound.port}`,
 )
@@ -1706,6 +1710,7 @@ const RESULT_FAILURES = {
 
 const ASK_TOKEN = process.env.MERV_ASK_TOKEN?.trim() ?? ''
 const askMemory = makeMemory()
+/** @type {Promise<unknown>} */
 let askQueue = Promise.resolve()
 
 /**
@@ -1806,6 +1811,7 @@ async function answerText(question, { mode = 'general', image = null } = {}) {
 async function answerHeadless(question, { actions = false, wear = 'phone', netAuth = async () => ({ ok: true, login: null }), who = 'a question by voice from the phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
+  /** @type {{ name: string, input?: string } | null} */
   let shortcut = null
   const phone =
     actions && ALLOW_WRITES && !DISABLED.has('phone')
@@ -2050,6 +2056,7 @@ wss.on('connection', (socket, req) => {
   )
 
   /** Resolves the pending user message into the SDK's input generator. */
+  /** @type {((msg: any) => void) | null} */
   let deliver = null
   let closed = false
   const inbox = []
@@ -2180,6 +2187,7 @@ wss.on('connection', (socket, req) => {
    * deadlocked assistant is not.
    */
   let settling = Promise.resolve()
+  /** @type {(() => void) | null} */
   let finishTurn = null
 
   /**
@@ -2195,8 +2203,8 @@ wss.on('connection', (socket, req) => {
   let cancelledAsk = null
 
   const turnFinished = () =>
-    new Promise((resolve) => {
-      finishTurn = resolve
+    new Promise((/** @type {(v?: unknown) => void} */ resolve) => {
+      finishTurn = () => resolve()
     })
 
   /**

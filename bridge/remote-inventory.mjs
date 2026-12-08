@@ -293,6 +293,7 @@ export function capabilities(r, verified = false) {
 /**
  * The live inventory: refreshed in the background (passively) and on demand
  * (thoroughly), remembered between calls.
+ * @param {any} opts
  */
 export function makeNetwork({
   config,

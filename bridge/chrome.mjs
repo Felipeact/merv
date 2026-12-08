@@ -7,6 +7,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
+import { TEXT, IMAGE } from './blocks.mjs'
 
 /**
  * MERV's hands on your actual browser.
@@ -126,7 +127,7 @@ async function findUnixSocket() {
     }
   }
   if (!candidates.length) return null
-  candidates.sort((a, b) => a.fallback - b.fallback || b.at - a.at)
+  candidates.sort((a, b) => Number(a.fallback) - Number(b.fallback) || b.at - a.at)
   return candidates[0].path
 }
 
@@ -414,19 +415,19 @@ function openWslPipe() {
  */
 function toResult(reply) {
   if (!reply || typeof reply !== 'object') {
-    return { isError: true, content: [{ type: 'text', text: 'The browser returned nothing.' }] }
+    return { isError: true, content: [{ type: TEXT, text: 'The browser returned nothing.' }] }
   }
   if (reply.error) {
     const detail = reply.error.content ?? reply.error.message ?? reply.error
     return {
       isError: true,
-      content: [{ type: 'text', text: typeof detail === 'string' ? detail : JSON.stringify(detail) }],
+      content: [{ type: TEXT, text: typeof detail === 'string' ? detail : JSON.stringify(detail) }],
     }
   }
   const content = reply.result?.content
   if (Array.isArray(content)) return { content: clean(content) }
-  if (typeof content === 'string') return { content: [{ type: 'text', text: content }] }
-  return { content: [{ type: 'text', text: JSON.stringify(reply.result ?? reply) }] }
+  if (typeof content === 'string') return { content: [{ type: TEXT, text: content }] }
+  return { content: [{ type: TEXT, text: JSON.stringify(reply.result ?? reply) }] }
 }
 
 /**
@@ -449,7 +450,7 @@ function normaliseImage(block) {
   const src = block?.source
   if (src && typeof src.data === 'string') {
     return {
-      type: 'image',
+      type: IMAGE,
       data: src.data,
       mimeType: src.media_type ?? src.mimeType ?? 'image/png',
     }
@@ -457,7 +458,7 @@ function normaliseImage(block) {
   // Not an image we can hand on. Say so as text rather than passing through a
   // block the SDK will reject — a described failure beats a rejected turn.
   return {
-    type: 'text',
+    type: TEXT,
     text: 'The browser returned an image in a form this bridge could not read.',
   }
 }
@@ -487,7 +488,7 @@ function clean(content) {
     .filter(Boolean)
   // Never hand back an empty result: a tool that returns nothing at all reads
   // to the model as a tool that failed silently.
-  return stripped.length ? stripped : [{ type: 'text', text: 'Done.' }]
+  return stripped.length ? stripped : [{ type: TEXT, text: 'Done.' }]
 }
 
 /**
@@ -620,7 +621,7 @@ function forward(name, { needsTab = true } = {}) {
         isError: true,
         content: [
           {
-            type: 'text',
+            type: TEXT,
             text:
               `Could not reach the browser: ${err?.message ?? err}. ` +
               'Tell the user their browser is not available and carry on without it.',
@@ -702,7 +703,7 @@ export function chromeServer({ allowWrites }) {
           return {
             content: [
               {
-                type: 'text',
+                type: TEXT,
                 text:
                   'The browser extension is not running. Chrome may be closed, ' +
                   'or the Claude extension may be disabled.',

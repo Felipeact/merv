@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { TEXT } from './blocks.mjs'
 
 /**
  * MERV's own app: checking for and installing updates, by voice.
@@ -21,7 +22,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 export function desktopLink(proc = process) {
   if (typeof proc.send !== 'function' || !proc.connected) return null
   const waiting = new Map()
-  proc.on('message', (msg) => {
+  proc.on('message', (/** @type {any} */ msg) => {
     if (msg?.type !== 'reply' || typeof msg.id !== 'string') return
     const slot = waiting.get(msg.id)
     if (!slot) return
@@ -117,5 +118,5 @@ export function appServer(link) {
   })
 }
 
-const ok = (text) => ({ content: [{ type: 'text', text }] })
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const ok = (text) => ({ content: [{ type: TEXT, text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })

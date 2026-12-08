@@ -94,7 +94,7 @@ function makeCoreWatch({ probe, notify, onChange = () => {}, load = () => ({}), 
     if (running) return status()
     running = true
     try {
-      const r = await probe().catch(() => ({ ok: false }))
+      const r = /** @type {{ ok: boolean, where?: string }} */ (await probe().catch(() => ({ ok: false })))
       if (r?.ok) {
         if (warned) notify(`${label} is back`, `It's answering again${r.where ?? where ? ` at ${r.where ?? where}` : ''}.`)
         warned = false

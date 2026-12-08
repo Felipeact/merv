@@ -190,7 +190,7 @@ exit 0
 
 /** Same tab in the Chrome that is open. Resolves true if it did it.
  *  `onWindow` gets Chrome's window rectangle just before the typing. */
-function chromeSameTab(href, onWindow = () => {}) {
+function chromeSameTab(href, onWindow = /** @type {(r: { left: number, top: number, right: number, bottom: number }) => void} */ (() => {})) {
   return new Promise((resolve) => {
     if (PLATFORM === 'win32') {
       const child = spawn(

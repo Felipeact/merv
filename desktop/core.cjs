@@ -47,7 +47,7 @@ async function probeCore(address, fetchFn, timeoutMs = 4000) {
   try {
     const r = await fetchFn(`${address}/bridge/health`, { signal: ctl.signal })
     if (!r.ok) return false
-    const body = await r.json()
+    const body = /** @type {any} */ (await r.json())
     // A Core says so. An older Core, or the bridge behind any MERV page,
     // answers with ok and its voice flags; that is MERV too.
     return body?.ok === true && (body.core === true || 'tts' in body)

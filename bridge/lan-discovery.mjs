@@ -60,10 +60,12 @@ export function localNetworks(ifaces = networkInterfaces()) {
     if (CONTAINER_IFACE.test(name)) continue
     for (const a of addrs ?? []) {
       if (a.internal) continue
-      const family = a.family === 'IPv6' || a.family === 6 ? 6 : 4
+      // Node 18.0-18.3 reported the family as a number.
+      const family = /** @type {4|6} */ (a.family === 'IPv6' || /** @type {unknown} */ (a.family) === 6 ? 6 : 4)
       if (family === 6 && /^fe80/i.test(a.address)) continue // link-local: not a network to manage
       const c = parseCidr(a.cidr ?? `${a.address}/${family === 4 ? 24 : 64}`)
       if (!c || !isManagedRange(c)) continue
+      /** @type {'lan'|'tailscale'|'vpn'} */
       const kind = /^(tailscale|utun)/.test(name) || inCidr(a.address, '100.64.0.0/10')
         ? 'tailscale'
         : /^(wg|tun|tap|ppp|ipsec|zt|nordlynx|proton|vpn)/i.test(name)
@@ -103,7 +105,7 @@ export function sweepTargets(ranges, max = 1024) {
       skipped.push(`${c.text} (${hosts} addresses, more than the ${max} limit)`)
       continue
     }
-    const first = c.bits >= 31 ? c.base : c.base + 1
+    const first = c.bits >= 31 ? Number(c.base) : Number(c.base) + 1
     for (let i = 0; i < hosts; i++) out.push(intToV4(first + i))
   }
   return { targets: out, skipped }
@@ -275,7 +277,7 @@ export function probePort(address, port, { timeoutMs = 600, wantBanner = false }
     }
     sock.setTimeout(timeoutMs)
     sock.once('timeout', () => finish(Boolean(banner) || sock.connecting === false))
-    sock.once('error', (err) => {
+    sock.once('error', (/** @type {NodeJS.ErrnoException} */ err) => {
       // Refused means something is at the address and said no: the device
       // is there, the port is not.
       if (err?.code === 'ECONNREFUSED') alive = true
@@ -359,6 +361,7 @@ async function nameOf(address, rev = reverse, ms = 800) {
  * Passive (the background refresh): the neighbour table, with a quick probe of
  * each entry. Thorough (`sweep`): every address in the authorized ranges too.
  *
+ * @param {any} [opts]
  * @returns {Promise<{ devices: object[], ranges: object[], skipped: string[] }>}
  */
 export async function discoverLan({

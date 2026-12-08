@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { sameMachine } from './tailnet.mjs'
 import { describeInventory } from './network-tools.mjs'
+import { TEXT, IMAGE } from './blocks.mjs'
 
 /**
  * The computers MERV can open apps on.
@@ -18,7 +19,7 @@ import { describeInventory } from './network-tools.mjs'
  * question from the phone or from AirPods can open Spotify on the PC.
  */
 
-/** @typedef {{ id: string, name: string, platform: string, ask: (kind: string, args: object, ms?: number) => Promise<any>, lastActive: number }} Device */
+/** @typedef {{ id: string, name: string, platform: string, ask: (kind: string, args: object, ms?: number) => Promise<any>, terminal: boolean, term: any, lastActive: number }} Device */
 
 export function makeDevices() {
   /** @type {Map<string, Device>} */
@@ -86,14 +87,14 @@ const LIVE_MAX_MS = 10 * 60_000
 
 const PLATFORM_NAME = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' }
 
-const ok = (text) => ({ content: [{ type: 'text', text }] })
-const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
+const ok = (text) => ({ content: [{ type: TEXT, text }] })
+const refuse = (text) => ({ isError: true, content: [{ type: TEXT, text }] })
 
 /**
  * The tools, for one conversation. `hereId` is the device this conversation's
  * screen is, if it is one, so "open Chrome" said at the PC opens it there.
  *
- * @param {ReturnType<typeof makeDevices>} devices
+ * @param {any} devices
  * `show` puts a picture on the screen this conversation is on (a screenshot,
  * the camera), where there is one; `from` names that screen for the notice on
  * the computer being looked at.
@@ -106,9 +107,11 @@ const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
  * With `desktop` (remote-desktop.mjs), a computer enrolled for remote
  * desktop (RDP or VNC) that has no MERV app still has screenshots and a live
  * view, through guacd on the Core.
- * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: object | null, desktop?: object | null }} [opts]
+ * @param {ReturnType<typeof makeDevices>} devices
+ * @param {{ hereId?: () => string | null, allowWrites?: boolean, show?: (blade: object) => void, from?: string, tailnet?: () => Promise<import('./tailnet.mjs').NetDevice[] | null>, network?: any, desktop?: any, netAuth?: (from?: string) => Promise<any> }} [opts]
  */
-export function devicesServer(devices, { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null, desktop = null, netAuth = async () => ({ ok: true, login: null }) } = {}) {
+export function devicesServer(devices, opts = {}) {
+  const { hereId = () => null, allowWrites = false, show = null, from = '', tailnet = null, network = null, desktop = null, netAuth = async () => ({ ok: true, login: null }) } = opts
   const computer = z
     .union([z.string(), z.null()])
     .optional()
@@ -154,14 +157,14 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     return {
       content: [
         {
-          type: 'text',
+          type: TEXT,
           text:
             `${r.name}'s screen, through its remote desktop (${s.desktop.protocol.toUpperCase()}, session ${s.desktop.session.id}). ` +
             `This picture is ${s.shot.width}×${s.shot.height}; remote_desktop_input takes positions in it.` +
             (s.desktop.warning ? ` Note: ${s.desktop.warning}` : '') +
             (show ? " It is on the user's screen now." : ''),
         },
-        { type: 'image', data, mimeType: s.shot.mimeType },
+        { type: IMAGE, data, mimeType: s.shot.mimeType },
       ],
     }
   }
@@ -198,8 +201,8 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
         })
         return {
           content: [
-            { type: 'text', text: show ? `${text} It is on the user's screen now.` : text },
-            { type: 'image', data: r.data, mimeType },
+            { type: TEXT, text: show ? `${text} It is on the user's screen now.` : text },
+            { type: IMAGE, data: r.data, mimeType },
           ],
         }
       }
@@ -275,7 +278,7 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     stopLive()
     const until = Date.now() + Math.min(LIVE_MAX_MS, Math.max(1, Number(minutes) || 2) * 60_000)
     const blade = { id: `live-${d.id}`, title: `${d.name} · live`, kind: 'image', size: 'wide', hold: 'sticky', live: true }
-    const me = { timer: 0, blade, name: d.name }
+    const me = { timer: /** @type {ReturnType<typeof setTimeout> | null} */ (null), blade, name: d.name }
     live = me
     let misses = 0
     const frame = async () => {
@@ -517,9 +520,8 @@ export function devicesServer(devices, { hereId = () => null, allowWrites = fals
     alwaysLoad: true,
     tools,
   })
-  /** For the bridge, when the screen this conversation is on goes away. */
-  server.stopLive = () => stopLive()
-  return server
+  // For the bridge, when the screen this conversation is on goes away.
+  return Object.assign(server, { stopLive: () => stopLive() })
 }
 
 function names(devices) {

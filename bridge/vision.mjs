@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { TEXT, IMAGE } from './blocks.mjs'
 
 /**
  * MERV's eyes.
@@ -67,7 +68,7 @@ Describe what you saw as a sequence — what changed between the frames — rath
 than listing them. The user knows what their own hands look like.`
 
 /**
- * @param {(kind: string, args: object) => Promise<object>} ask
+ * @param {(kind: string, args: object, ms?: number) => Promise<any>} ask
  *   Sends a request to the browser and resolves with its reply.
  */
 export function visionServer(ask) {
@@ -102,7 +103,7 @@ export function visionServer(ask) {
               isError: true,
               content: [
                 {
-                  type: 'text',
+                  type: TEXT,
                   text:
                     `Could not reach the camera: ${err?.message ?? err}. ` +
                     'Tell the user you cannot see and carry on without it.',
@@ -116,21 +117,21 @@ export function visionServer(ask) {
             // camera is a fact about the machine, not a failure to apologise for.
             return {
               isError: true,
-              content: [{ type: 'text', text: String(reply.error) }],
+              content: [{ type: TEXT, text: String(reply.error) }],
             }
           }
           if (typeof reply?.data !== 'string' || !reply.data) {
             return {
               isError: true,
-              content: [{ type: 'text', text: 'The camera returned nothing.' }],
+              content: [{ type: TEXT, text: 'The camera returned nothing.' }],
             }
           }
 
           return {
             content: [
-              { type: 'text', text: 'One frame from the camera:' },
+              { type: TEXT, text: 'One frame from the camera:' },
               {
-                type: 'image',
+                type: IMAGE,
                 data: reply.data,
                 mimeType: reply.mimeType ?? 'image/jpeg',
               },
@@ -182,28 +183,28 @@ export function visionServer(ask) {
               isError: true,
               content: [
                 {
-                  type: 'text',
+                  type: TEXT,
                   text: `Could not watch: ${err?.message ?? err}. Tell the user and carry on.`,
                 },
               ],
             }
           }
           if (reply?.error) {
-            return { isError: true, content: [{ type: 'text', text: String(reply.error) }] }
+            return { isError: true, content: [{ type: TEXT, text: String(reply.error) }] }
           }
           if (typeof reply?.data !== 'string' || !reply.data) {
-            return { isError: true, content: [{ type: 'text', text: 'The camera returned nothing.' }] }
+            return { isError: true, content: [{ type: TEXT, text: 'The camera returned nothing.' }] }
           }
           return {
             content: [
               {
-                type: 'text',
+                type: TEXT,
                 text:
                   'Frames from the camera, in order, each stamped with its time ' +
                   'offset in seconds. Read them left to right, top to bottom — ' +
                   'they are one continuous clip, not separate pictures.',
               },
-              { type: 'image', data: reply.data, mimeType: reply.mimeType ?? 'image/jpeg' },
+              { type: IMAGE, data: reply.data, mimeType: reply.mimeType ?? 'image/jpeg' },
             ],
           }
         },
