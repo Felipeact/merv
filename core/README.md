@@ -25,7 +25,7 @@ the desktop app on your PC (as a terminal, below) and, later, wearables.
 On the mini PC, signed in as your normal user:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/felipeact/merv/claude/charming-newton-3pj09v/core/install.sh -o merv-install.sh
+curl -fsSL https://raw.githubusercontent.com/felipeact/merv/main/core/install.sh -o merv-install.sh
 bash merv-install.sh
 ```
 

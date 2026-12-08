@@ -176,7 +176,18 @@ healthy() {
 update() {
   local quiet="${1:-}" before after why="" failed_file="$MERV_DATA/update-failed"
   before="$(git -C "$MERV_APP" rev-parse HEAD)"
-  as_user git -C "$MERV_APP" fetch -q origin "$MERV_BRANCH"
+  if ! as_user git -C "$MERV_APP" fetch -q origin "$MERV_BRANCH" 2>/dev/null; then
+    # The branch this Core followed was deleted on GitHub (usually after it
+    # was merged). Follow main from now on rather than never updating again.
+    if [ "$MERV_BRANCH" != main ] && as_user git -C "$MERV_APP" fetch -q origin main; then
+      echo "The branch $MERV_BRANCH is no longer on GitHub; MERV Core follows main from now on."
+      root sed -i 's|^MERV_BRANCH=.*|MERV_BRANCH=main|' /etc/merv/install.conf
+      MERV_BRANCH=main
+    else
+      echo "Could not fetch updates from GitHub (is the network up?). Nothing was changed."
+      return 1
+    fi
+  fi
   after="$(git -C "$MERV_APP" rev-parse "origin/$MERV_BRANCH")"
   if [ "$before" = "$after" ]; then
     [ "$quiet" = "--quiet" ] || echo "MERV Core is up to date ($(git -C "$MERV_APP" rev-parse --short HEAD))."
@@ -311,6 +322,16 @@ case "${1:-help}" in
   stop) root systemctl stop merv-core && echo "Stopped (starts again at boot; merv-core start to start now)." ;;
   start) root systemctl start merv-core && echo "Started." ;;
   update) update "${2:-}" ;;
+  follow)
+    # Which branch of github.com/felipeact/merv this Core updates from.
+    want="${2:-main}"
+    if ! printf '%s' "$want" | grep -Eq '^[A-Za-z0-9._/-]{1,100}$'; then echo "That is not a branch name."; exit 1; fi
+    if ! as_user git -C "$MERV_APP" fetch -q origin "$want"; then echo "There is no branch $want on GitHub. Nothing was changed."; exit 1; fi
+    root sed -i "s|^MERV_BRANCH=.*|MERV_BRANCH=$want|" /etc/merv/install.conf
+    MERV_BRANCH="$want"
+    echo "MERV Core now updates from $want."
+    update
+    ;;
   finish-update) finish_update ;;
   write-units) write_units ;;
   fix-permissions) fix_permissions ;;
@@ -346,6 +367,7 @@ merv-core — MERV Core on this mini PC
   logs [N]        follow the log (Ctrl-C to stop)
   restart         restart MERV Core
   stop | start    stop or start it
+  follow [BRANCH] update from this branch from now on (default: main)
   update          update now (it also updates itself every night; a failed update
                   is undone and the previous version restarted)
   units           rewrite the service files (hardened) and restart
