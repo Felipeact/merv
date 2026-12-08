@@ -61,7 +61,7 @@
     "dompurify": "^3.4.12",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
-    "framer-motion": "^12.43.0",
+    "framer-motion": "^15.0.1",
     "kokoro-js": "^1.2.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.88.0",
