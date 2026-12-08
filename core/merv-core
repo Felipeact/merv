@@ -322,6 +322,16 @@ case "${1:-help}" in
   stop) root systemctl stop merv-core && echo "Stopped (starts again at boot; merv-core start to start now)." ;;
   start) root systemctl start merv-core && echo "Started." ;;
   update) update "${2:-}" ;;
+  follow)
+    # Which branch of github.com/felipeact/merv this Core updates from.
+    want="${2:-main}"
+    if ! printf '%s' "$want" | grep -Eq '^[A-Za-z0-9._/-]{1,100}$'; then echo "That is not a branch name."; exit 1; fi
+    if ! as_user git -C "$MERV_APP" fetch -q origin "$want"; then echo "There is no branch $want on GitHub. Nothing was changed."; exit 1; fi
+    root sed -i "s|^MERV_BRANCH=.*|MERV_BRANCH=$want|" /etc/merv/install.conf
+    MERV_BRANCH="$want"
+    echo "MERV Core now updates from $want."
+    update
+    ;;
   finish-update) finish_update ;;
   write-units) write_units ;;
   fix-permissions) fix_permissions ;;
@@ -357,6 +367,7 @@ merv-core — MERV Core on this mini PC
   logs [N]        follow the log (Ctrl-C to stop)
   restart         restart MERV Core
   stop | start    stop or start it
+  follow [BRANCH] update from this branch from now on (default: main)
   update          update now (it also updates itself every night; a failed update
                   is undone and the previous version restarted)
   units           rewrite the service files (hardened) and restart

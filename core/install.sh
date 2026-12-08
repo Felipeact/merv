@@ -3,7 +3,7 @@
 #
 # Run it on the mini PC (Ubuntu or Debian), as your normal user, not root:
 #
-#   curl -fsSL https://raw.githubusercontent.com/felipeact/merv/claude/charming-newton-3pj09v/core/install.sh -o merv-install.sh
+#   curl -fsSL https://raw.githubusercontent.com/felipeact/merv/main/core/install.sh -o merv-install.sh
 #   bash merv-install.sh
 #
 # It is safe to run again: every step checks what is already there. It:
@@ -21,7 +21,7 @@
 
 set -euo pipefail
 
-BRANCH="${MERV_BRANCH:-claude/charming-newton-3pj09v}"
+BRANCH="${MERV_BRANCH:-main}"
 REPO="${MERV_REPO:-https://github.com/felipeact/merv.git}"
 ROOT=/opt/merv
 APP="$ROOT/app"
