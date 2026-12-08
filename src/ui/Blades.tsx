@@ -5,6 +5,7 @@ import { BRIDGE_HTTP_URL, toBridge } from '../config'
 import { sanitisePanelHtml } from './sanitise'
 import { frameSpan, peaceScroll, pinchCount } from '../lib/hands'
 import * as camera from '../lib/camera'
+import { RemoteDesktop } from './RemoteDesktop'
 
 /**
  * The blades.
@@ -165,6 +166,10 @@ const CameraView = memo(function CameraView() {
 
 const Body = memo(function Body({ blade }: { blade: Blade }) {
   if (blade.kind === 'camera') return <CameraView />
+
+  if (blade.kind === 'desktop' && blade.desktop?.ticket) {
+    return <RemoteDesktop ticket={blade.desktop.ticket} control={Boolean(blade.desktop.control)} />
+  }
 
   if (blade.kind === 'article' && blade.url) {
     return (

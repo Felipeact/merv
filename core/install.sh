@@ -8,7 +8,8 @@
 #
 # It is safe to run again: every step checks what is already there. It:
 #   1. installs git and curl, Node.js 22 (into /opt/merv/node, checked against
-#      nodejs.org's published checksums), Tailscale and Claude Code;
+#      nodejs.org's published checksums), Tailscale and Claude Code, and guacd
+#      (loopback only) for the remote desktops of enrolled computers;
 #   2. downloads MERV into /opt/merv/app and builds it;
 #   3. signs the mini PC in to Tailscale and shares MERV on your tailnet only
 #      (`tailscale serve`, never `funnel`: nothing is on the public internet);
@@ -38,7 +39,7 @@ USER_HOME="$HOME"
 
 say "1/7  System packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq git curl ca-certificates xz-utils jq >/dev/null
+sudo apt-get install -y -qq git curl ca-certificates xz-utils jq openssh-client iproute2 >/dev/null
 
 say "2/7  Node.js $NODE_MAJOR"
 case "$(uname -m)" in
@@ -133,46 +134,27 @@ MERV_BRANCH=$BRANCH
 EOF
 sudo install -m 0755 "$APP/core/merv-core" /usr/local/bin/merv-core
 
-sudo tee /etc/systemd/system/merv-core.service >/dev/null <<EOF
-[Unit]
-Description=MERV Core (always-on assistant)
-After=network-online.target tailscaled.service
-Wants=network-online.target
+# Remote management of other computers (merv-core enroll): the settings file,
+# checked, and MERV Core's own SSH key. Nothing here opens a port or turns on
+# a service anywhere; computers are only reached once enrolled.
+if [ ! -f /etc/merv/network-management.json ]; then
+  sudo env "PATH=$PATH" MERV_HOME="$USER_HOME/.merv" node "$APP/scripts/computers.mjs" network init >/dev/null
+fi
+sudo chmod 0644 /etc/merv/network-management.json
+node "$APP/scripts/computers.mjs" network check || echo "Fix the settings above with: merv-core network edit"
+if [ ! -f "$USER_HOME/.merv/ssh/id_ed25519" ]; then
+  mkdir -p "$USER_HOME/.merv/ssh" && chmod 700 "$USER_HOME/.merv" "$USER_HOME/.merv/ssh"
+  ssh-keygen -q -t ed25519 -N '' -C "merv-core@$(hostname)" -f "$USER_HOME/.merv/ssh/id_ed25519"
+fi
+# Remote desktop (RDP, VNC) of enrolled computers goes through guacd, Apache
+# Guacamole's proxy, installed here listening on 127.0.0.1 only.
+/usr/local/bin/merv-core desktop setup || echo "The remote desktop gateway did not install; merv-core desktop setup to try again."
 
-[Service]
-User=$USER_NAME
-Environment=HOME=$USER_HOME
-Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
-EnvironmentFile=-/etc/merv/core.env
-WorkingDirectory=$APP
-ExecStart=$NODE_DIR/bin/node scripts/core.mjs
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo tee /etc/systemd/system/merv-core-update.service >/dev/null <<'EOF'
-[Unit]
-Description=Update MERV Core
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/merv-core update --quiet
-EOF
-sudo tee /etc/systemd/system/merv-core-update.timer >/dev/null <<'EOF'
-[Unit]
-Description=Update MERV Core every night
-
-[Timer]
-OnCalendar=*-*-* 04:00
-RandomizedDelaySec=45min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
+# The service (hardened: no privilege escalation, private /tmp, the system
+# read-only) and the nightly update; merv-core writes them so an update can
+# bring them up to date too. Then the files' owners and modes, checked.
+/usr/local/bin/merv-core write-units
+/usr/local/bin/merv-core fix-permissions
 sudo systemctl daemon-reload
 sudo systemctl enable --now merv-core-update.timer >/dev/null
 

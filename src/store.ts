@@ -16,6 +16,7 @@ export type View =
   | 'knowledge'
   | 'tools'
   | 'workflows'
+  | 'network'
   | 'intel'
 
 export type Phase =
@@ -57,7 +58,7 @@ export type Panel = {
 export type Blade = {
   id: string
   title: string
-  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera'
+  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera' | 'desktop'
   /** article / image / video / embed. */
   url?: string
   /** gallery. */
@@ -71,12 +72,16 @@ export type Blade = {
   /** A live view (a computer's screen, refreshed): later frames replace this
    *  one in place instead of bringing it to the front again each time. */
   live?: boolean
+  /** desktop: a remote desktop on MERV Core, joined with a one-time ticket. */
+  desktop?: { ticket: string; control: boolean; protocol?: string }
 }
 
 export type Turn = {
   id: string
   role: 'user' | 'merv'
   text: string
+  /** When the turn began (ms), for the console's timestamps. */
+  at?: number
   /** Tool names invoked while producing this turn, for the HUD readout. */
   tools?: string[]
 }
@@ -408,7 +413,7 @@ export const useStore = create<State>((set) => ({
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
   setChecks: (checks, checksDone) => set({ checks, checksDone }),
-  pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
+  pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), { at: Date.now(), ...turn }] })),
   appendToLastTurn: (text) =>
     set((s) => {
       const turns = [...s.turns]

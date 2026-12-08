@@ -53,6 +53,10 @@
       have been through the bridge — script-stripped, served under their own
       tight CSP, and sandboxed at the iframe — can be framed at all.
 
+      open.spotify.com is the Spotify app's embedded player, opened only from a
+      Spotify link pasted into the Spotify app (src/ui/nexus/os/apps/SpotifyApp.tsx),
+      in a sandbox like the video players.
+
       'self' in frame-src covers the same bridge reached through this page's
       own server at /bridge, which is how a phone sees it (vite.config.ts). The
       framed pages are sandboxed without allow-same-origin either way.
@@ -70,7 +74,7 @@
         default-src 'self';
         base-uri 'self';
         object-src 'none';
-        frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com http://localhost:8787 http://127.0.0.1:8787;
+        frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://open.spotify.com http://localhost:8787 http://127.0.0.1:8787;
         img-src 'self' data: blob: http://localhost:8787 http://127.0.0.1:8787;
         script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:;
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;

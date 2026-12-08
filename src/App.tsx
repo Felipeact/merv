@@ -3,13 +3,12 @@ import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
-import { Orb } from './ui/Orb'
 import { LockScreen } from './ui/LockScreen'
 import { useLockGate } from './ui/useLockGate'
 import { desktop, TERMINAL } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
-import { Dashboard } from './ui/dash/Dashboard'
+import { Nexus } from './ui/nexus/Nexus'
 import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
 import { useStore } from './store'
@@ -22,7 +21,7 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { AUTOSTART, IS_DESKTOP_APP, QUICK_BOOT, QUICK_LISTEN, QUIET_START, TTS_ENGINE } from './config'
+import { AUTOSTART, QUICK_BOOT, QUICK_LISTEN, QUIET_START, TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -528,6 +527,11 @@ export default function App() {
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break
+        // MERV's apps (src/ui/nexus/os): the scanning hologram, and opening a window.
+        case 'scan':
+        case 'app':
+          window.dispatchEvent(new CustomEvent(`merv:${op}`, { detail: args }))
+          break
         case 'shortcut': {
           const problem = runShortcut(String(a.name ?? ''), String(a.input ?? ''))
           if (problem) s.setError(problem)
@@ -784,6 +788,44 @@ export default function App() {
     }
     pump()
 
+    /** V, and the voice button in Settings. */
+    const nextVoice = () => {
+      const name = cycleVoice()
+      store.getState().setVoice(name)
+      silence()
+      const demo = createSpeaker()
+      speaker.current = demo
+      demo.say(`Voice set to ${name.replace(/\(.*?\)/g, '').trim()}. MERV standing by.`)
+      void demo.end()
+    }
+
+    /** G, and the hand button in the top bar. Never implicit: only a press
+     *  turns the camera on. */
+    const toggleHands = () => {
+      const on = store.getState().gestures
+      if (on) {
+        hands.disableHands()
+        store.getState().setGestures(false)
+      } else {
+        store.getState().setError(null)
+        void hands
+          .enableHands()
+          .then(() => store.getState().setGestures(true))
+          .catch((err: Error) => {
+            store.getState().setGestures(false)
+            store
+              .getState()
+              .setError(
+                err?.name === 'NotAllowedError'
+                  ? 'Camera access denied — gesture control is unavailable.'
+                  : `Gesture control failed to start: ${err?.message ?? err}`,
+              )
+          })
+      }
+    }
+
+    registerActions({ nextVoice, toggleHands, start: () => void powerOn() })
+
     const onKey = (e: KeyboardEvent) => {
       if (!lock.isOpen()) return
       const tag = (e.target as HTMLElement)?.tagName
@@ -809,13 +851,7 @@ export default function App() {
         !e.altKey
       ) {
         e.preventDefault()
-        const name = cycleVoice()
-        store.getState().setVoice(name)
-        silence()
-        const demo = createSpeaker()
-        speaker.current = demo
-        demo.say(`Voice set to ${name.replace(/\(.*?\)/g, '').trim()}. MERV standing by.`)
-        void demo.end()
+        nextVoice()
         return
       }
 
@@ -824,26 +860,7 @@ export default function App() {
       // thought it might be useful is not a trade anyone agreed to.
       if (e.key === 'g' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
-        const on = store.getState().gestures
-        if (on) {
-          hands.disableHands()
-          store.getState().setGestures(false)
-        } else {
-          store.getState().setError(null)
-          void hands
-            .enableHands()
-            .then(() => store.getState().setGestures(true))
-            .catch((err: Error) => {
-              store.getState().setGestures(false)
-              store
-                .getState()
-                .setError(
-                  err?.name === 'NotAllowedError'
-                    ? 'Camera access denied — gesture control is unavailable.'
-                    : `Gesture control failed to start: ${err?.message ?? err}`,
-                )
-            })
-        }
+        toggleHands()
         return
       }
 
@@ -943,12 +960,8 @@ export default function App() {
         </>
       ) : (
         <>
-          <Dashboard />
+          <Nexus />
           <Hud embedded />
-          {/* The core view has the full reactor; the dashboard on a phone gets
-              the orb so waking up is visible at arm's length. Not in the
-              desktop app, where it read as clutter over the interface. */}
-          {!IS_DESKTOP_APP && <Orb />}
         </>
       )}
       <Boot />

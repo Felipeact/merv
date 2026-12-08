@@ -278,6 +278,22 @@ const POWER = {
     lock: ['loginctl', ['lock-session']],
   },
 }
+/**
+ * Music: the keys on a keyboard's media row, pressed for the user, so it is
+ * whatever player has the media session (Spotify, a browser tab). Windows
+ * takes them as virtual-key codes through WScript.Shell; the Mac and Linux
+ * ask the player directly.
+ */
+const MEDIA_KEYS = { play_pause: 179, next: 176, previous: 177, volume_up: 175, volume_down: 174, mute: 173 }
+const MAC_SPOTIFY = {
+  play_pause: 'playpause',
+  next: 'next track',
+  previous: 'previous track',
+  volume_up: 'set sound volume to (sound volume + 10)',
+  volume_down: 'set sound volume to (sound volume - 10)',
+}
+const LINUX_MEDIA = { play_pause: ['play-pause'], next: ['next'], previous: ['previous'], volume_up: ['volume', '0.1+'], volume_down: ['volume', '0.1-'] }
+
 const POWER_SAYS = {
   shutdown: PLATFORM === 'win32' ? 'Shutting down in one minute' : 'Shutting down',
   restart: PLATFORM === 'win32' ? 'Restarting in one minute' : 'Restarting',
@@ -427,6 +443,56 @@ function makeDevice(shell, overlay = null, capture = null) {
     return { text: `${POWER_SAYS[action]}.` }
   }
 
+  /**
+   * Spotify, through the app on this computer: the media keys, what is
+   * playing, and opening a Spotify link or search in the app.
+   */
+  async function media({ action, uri }) {
+    const a = String(action ?? '')
+    if (a === 'open') {
+      // spotify:search:..., spotify:playlist:..., or an open.spotify.com link.
+      const u = String(uri ?? '').trim()
+      const ok = /^spotify:(search|track|album|playlist|artist|show|episode):[\w%.:+ -]{1,200}$/.test(u) || /^https:\/\/open\.spotify\.com\/[\w/?=&.-]{1,200}$/.test(u)
+      if (!ok) return { error: 'That is not a Spotify link.' }
+      await shell.openExternal(u.replace(/ /g, '%20'))
+      return { text: 'Opened in Spotify.' }
+    }
+    if (a === 'now_playing') {
+      if (PLATFORM === 'win32') {
+        const out = await run('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          "(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -First 1).MainWindowTitle",
+        ])
+        const t = String(out ?? '').trim()
+        if (!t) return { text: JSON.stringify({ running: false }) }
+        // "Spotify", "Spotify Premium" or "Spotify Free" when paused; "Artist - Song" when playing.
+        if (/^Spotify( (Premium|Free))?$/i.test(t)) return { text: JSON.stringify({ running: true, playing: false }) }
+        const [artist, ...rest] = t.split(' - ')
+        return { text: JSON.stringify({ running: true, playing: true, artist, title: rest.join(' - ') || t }) }
+      }
+      if (PLATFORM === 'darwin') {
+        const out = await run('osascript', ['-e', 'if application "Spotify" is running then tell application "Spotify" to return (player state as string) & "\t" & (artist of current track) & "\t" & (name of current track) & "\t" & (album of current track)'])
+        const [state, artist, title, album] = String(out ?? '').trim().split('\t')
+        if (!state) return { text: JSON.stringify({ running: false }) }
+        return { text: JSON.stringify({ running: true, playing: state === 'playing', artist, title, album }) }
+      }
+      const out = await run('playerctl', ['-p', 'spotify', 'metadata', '--format', '{{status}}\t{{artist}}\t{{title}}\t{{album}}'])
+      const [state, artist, title, album] = String(out ?? '').trim().split('\t')
+      if (!state) return { text: JSON.stringify({ running: false }) }
+      return { text: JSON.stringify({ running: true, playing: state === 'Playing', artist, title, album }) }
+    }
+    if (!(a in MEDIA_KEYS)) return { error: `"${a}" is not a music control.` }
+    let ok
+    if (PLATFORM === 'win32') {
+      ok = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject WScript.Shell).SendKeys([char]${MEDIA_KEYS[a]})`])
+    } else if (PLATFORM === 'darwin') {
+      ok = MAC_SPOTIFY[a] ? await run('osascript', ['-e', `tell application "Spotify" to ${MAC_SPOTIFY[a]}`]) : null
+    } else {
+      ok = LINUX_MEDIA[a] ? await run('playerctl', ['-p', 'spotify', ...LINUX_MEDIA[a]]) : null
+    }
+    return ok === null ? { error: 'The music control did not work. Is Spotify open?' } : { text: 'Done.' }
+  }
+
   /** A line on this screen, for things the page does itself (the camera). */
   async function notice({ label }) {
     show(null, String(label ?? '').slice(0, 80))
@@ -442,6 +508,7 @@ function makeDevice(shell, overlay = null, capture = null) {
     screenshot,
     power,
     notice,
+    media,
   }
 
   return {

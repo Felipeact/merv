@@ -38,16 +38,28 @@ import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { VOICE_OWNER, makeLock } from './lock.mjs'
 import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
-import { dashServer, handleDash, importStores, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
+import { makeTerminals } from './terminal.mjs'
+import { dashServer, handleDash, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, tmpdir } from 'node:os'
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
-import { readTailnet } from './tailnet.mjs'
+import { readFunnel, readTailnet, readTailnetOwner } from './tailnet.mjs'
+import { loadConfig as loadNetworkConfig, NETWORK_CONFIG_PATH } from './network-config.mjs'
+import { PATHS as DEVICE_PATHS, credentialProblems, makeAudit, makeSessions } from './device-security.mjs'
+import { SECRET_PATHS } from './desktop-secrets.mjs'
+import { makeOs, makeVault } from './os.mjs'
+import { makeNetworkGuard, principalOf } from './network-auth.mjs'
+import { closeStaleMasters } from './remote-access.mjs'
+import { makeNetwork } from './remote-inventory.mjs'
+import { makeRemoteAccess } from './remote-access.mjs'
+import { makeRemoteDesktop } from './remote-desktop.mjs'
+import { makeNetworkHttp } from './network-http.mjs'
+import { networkServer } from './network-tools.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -61,6 +73,16 @@ import {
 // starts would inherit it, and any of them that is itself an Electron app
 // would start as bare Node instead.
 delete process.env.ELECTRON_RUN_AS_NODE
+
+// API keys saved from the Vault app (os.mjs), sealed on disk, into this
+// process's environment before anything reads it. A key the service sets
+// itself wins.
+const VAULT = makeVault({ file: join(MERV_HOME, 'vault.json'), keyPath: SECRET_PATHS.key })
+try {
+  VAULT.load()
+} catch (err) {
+  console.warn('[merv] could not read the vault:', err?.message ?? err)
+}
 
 const PORT = Number(process.env.MERV_BRIDGE_PORT ?? 8787)
 
@@ -204,7 +226,7 @@ const DISABLED = new Set(
  * The orchestrator model. Override with MERV_MODEL to trade quality for pace
  * — claude-sonnet-5 is noticeably snappier on camera if Opus feels slow.
  */
-const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
+let MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
 
 /**
  * How hard the model thinks before answering.
@@ -221,7 +243,40 @@ const MODEL = process.env.MERV_MODEL ?? 'claude-opus-5'
  * matters more than pace; drop back to 'low' when filming and every second of
  * dead air shows.
  */
-const EFFORT = process.env.MERV_EFFORT ?? 'medium'
+let EFFORT = process.env.MERV_EFFORT ?? 'medium'
+
+/**
+ * A model and effort chosen in Settings, kept in MERV_HOME/ai.json, win over
+ * the environment's. Only the family aliases are offered: the SDK resolves
+ * each to that family's current model, so nothing here goes stale.
+ */
+const AI_MODELS = ['opus', 'sonnet', 'haiku']
+const AI_EFFORTS = ['low', 'medium', 'high', 'xhigh']
+const AI_FILE = join(MERV_HOME, 'ai.json')
+const AI_DEFAULT = { model: MODEL, effort: EFFORT }
+try {
+  const a = JSON.parse(readFileSync(AI_FILE, 'utf8'))
+  if (AI_MODELS.includes(a.model)) MODEL = a.model
+  if (AI_EFFORTS.includes(a.effort)) EFFORT = a.effort
+} catch {
+  /* nothing chosen yet */
+}
+const aiChoice = {
+  get: () => ({ model: MODEL, effort: EFFORT, models: AI_MODELS, efforts: AI_EFFORTS, defaults: AI_DEFAULT }),
+  set({ model, effort }) {
+    if (model !== undefined && model !== null && !AI_MODELS.includes(model)) throw new Error('Unknown model.')
+    if (effort !== undefined && effort !== null && !AI_EFFORTS.includes(effort)) throw new Error('Unknown effort.')
+    // null puts a setting back to what the environment says.
+    if (model !== undefined) MODEL = model ?? AI_DEFAULT.model
+    if (effort !== undefined) EFFORT = effort ?? AI_DEFAULT.effort
+    const saved = {}
+    if (MODEL !== AI_DEFAULT.model) saved.model = MODEL
+    if (EFFORT !== AI_DEFAULT.effort) saved.effort = EFFORT
+    writeFileSync(AI_FILE, JSON.stringify(saved, null, 2), { mode: 0o600 })
+    console.log(`[merv] model ${MODEL} · effort ${EFFORT} (from Settings; new conversations)`)
+    return aiChoice.get()
+  },
+}
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
@@ -281,6 +336,126 @@ const MCP_SERVERS = allowedServers(configuredServers(), process.env.MERV_MCP_SER
 /** The computers MERV can open apps on: every desktop app connected to this
  *  bridge, whichever conversation asks (bridge/devices.mjs). */
 const DEVICES = makeDevices()
+
+/**
+ * The rest of the user's devices: everything on their LAN, VPN and Tailscale
+ * networks, and the computers the administrator enrolled for remote
+ * management over services they already run (SSH), with no MERV on them
+ * (bridge/remote-inventory.mjs, remote-access.mjs). One inventory and one set
+ * of sessions for the whole bridge, like DEVICES.
+ */
+const NETWORK_CONFIG = loadNetworkConfig()
+for (const p of NETWORK_CONFIG.problems) console.warn(`[merv] network settings (${NETWORK_CONFIG.path}): ${p}`)
+const NET_LIMITS = NETWORK_CONFIG.config.limits
+// Rotated, hash-chained, and summarised in the service log (device-security.mjs).
+const AUDIT = makeAudit({
+  enabled: NETWORK_CONFIG.config.security.auditSessions,
+  maxBytes: NET_LIMITS.auditLogMaxMB * 1024 * 1024,
+  keep: NET_LIMITS.auditLogFiles,
+  mirror: (line) => console.log(line),
+})
+const SESSIONS = makeSessions({
+  max: NET_LIMITS.maxConcurrentSessions,
+  idleMs: NET_LIMITS.sessionIdleTimeoutMinutes * 60_000,
+  maxMs: NET_LIMITS.maxSessionMinutes * 60_000,
+  maxAuthFailures: NET_LIMITS.maxAuthFailures,
+  lockoutMs: NET_LIMITS.authLockoutMinutes * 60_000,
+  audit: AUDIT,
+})
+// Who may manage computers, and whether anyone may right now (network-auth.mjs).
+const NET_GUARD = makeNetworkGuard({
+  config: NETWORK_CONFIG.config,
+  owner: () => readTailnetOwner(),
+  funnel: () => readFunnel(),
+  bridgeHost: HOST,
+  guacdHost: process.env.MERV_GUACD_HOST?.trim() || '127.0.0.1',
+  audit: AUDIT,
+})
+const principal = (req) => principalOf(req, { tailnetOrigins: EXTRA_ORIGINS })
+const netAuthFor = (req) => {
+  const p = principal(req)
+  let decided = null
+  // Asked again after a minute: the settings around it (Funnel) can change.
+  return () => {
+    if (!decided || Date.now() - decided.at > 60_000) decided = { at: Date.now(), result: NET_GUARD.authorize(p) }
+    return decided.result
+  }
+}
+const CREDENTIAL_FILES = [
+  [SECRET_PATHS.store, 'sealed'],
+  [SECRET_PATHS.key, 'private'],
+  [NETWORK_CONFIG_PATH, 'admin'],
+]
+const netSecurity = async () => ({
+  ...(await NET_GUARD.describe()),
+  credentials: credentialProblems({ extra: CREDENTIAL_FILES }),
+  auditChained: true,
+  limits: {
+    maxSessionMinutes: NET_LIMITS.maxSessionMinutes,
+    maxAuthFailures: NET_LIMITS.maxAuthFailures,
+    authLockoutMinutes: NET_LIMITS.authLockoutMinutes,
+    maxViewersPerDesktop: NET_LIMITS.maxViewersPerDesktop,
+  },
+})
+const NETWORK = makeNetwork({
+  config: NETWORK_CONFIG.config,
+  readTailnet: () => readTailnet(),
+  apps: () => DEVICES.list(),
+  audit: AUDIT,
+})
+const REMOTE = makeRemoteAccess({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
+// Remote desktop (RDP, VNC) of enrolled computers, through guacd on the Core
+// (bridge/remote-desktop.mjs): screenshots, live view, and with actions on,
+// mouse and keyboard.
+const REMOTE_DESKTOP = makeRemoteDesktop({ network: NETWORK, sessions: SESSIONS, audit: AUDIT, config: NETWORK_CONFIG.config })
+// The dashboard's Network & Devices page (bridge/network-http.mjs).
+const TERMINALS = makeTerminals({ access: REMOTE, sessions: SESSIONS, audit: AUDIT, allowWrites: ALLOW_WRITES })
+const handleNetwork = makeNetworkHttp({
+  network: NETWORK,
+  access: REMOTE,
+  desktop: REMOTE_DESKTOP,
+  sessions: SESSIONS,
+  audit: AUDIT,
+  terminals: TERMINALS,
+  allowWrites: ALLOW_WRITES,
+  authorize: (req, path) => NET_GUARD.authorize(principal(req), { what: `the Network & Devices page (${path})` }),
+  security: netSecurity,
+})
+// Keep the inventory fresh in the background on the Core, where it matters.
+const NETWORK_ON = !DISABLED.has('network') && (process.env.MERV_CORE === '1' || NETWORK_CONFIG.found)
+if (NETWORK_ON) {
+  NETWORK.start()
+  for (const p of credentialProblems({ extra: CREDENTIAL_FILES })) console.warn(`[merv] permissions: ${p} (merv-core doctor --fix)`)
+  // SSH sessions from before a restart are nobody's now: close them rather
+  // than leave connections open that no list shows.
+  void closeStaleMasters().then((n) => n && console.log(`[merv] closed ${n} SSH session${n === 1 ? '' : 's'} left from before the restart`))
+  void NET_GUARD.problem().then((p) => p && console.warn(`[merv] remote management is off: ${p}`))
+  void AUDIT.log('service-start', { writes: ALLOW_WRITES })
+}
+// Stopping (systemd, Ctrl-C): close every remote session properly and say so
+// in the audit log, rather than leave connections behind for the next start.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, () => {
+    setTimeout(() => process.exit(0), 3000).unref()
+    try {
+      REMOTE_DESKTOP.stopAll()
+      TERMINALS.stopAll()
+      SESSIONS.endAll('MERV is shutting down')
+    } catch {}
+    const logged = NETWORK_ON ? AUDIT.log('service-stop', { signal: sig }) : Promise.resolve()
+    // A moment for ssh -O exit to reach the computers.
+    void logged.then(() => setTimeout(() => process.exit(0), 500))
+  })
+}
+const networkTools = (opts = {}) =>
+  DISABLED.has('network')
+    ? {}
+    : { merv_network: networkServer({ network: NETWORK, access: REMOTE, desktop: REMOTE_DESKTOP, sessions: SESSIONS, allowWrites: ALLOW_WRITES, ...opts }) }
+/** "the phone" → "the phone (name@example.com)", for sessions and the audit log. */
+const withLogin = (who, req) => {
+  const login = principal(req).login
+  return login ? `${who} (${login})` : who
+}
 
 /**
  * Account connectors — the mail, drive, calendar and other integrations
@@ -448,6 +623,19 @@ const PROMPT_INTERFACE = `The interface itself:
   subject moves on.
 - Put it back. A colour that outlives the moment that earned it is a fault.
 - Never mention that you have done any of it. They are looking at the screen.
+- The screen is also a desktop of apps in windows. \`ui_open_app\` opens one,
+  with what it should show: MervWeb on a page or a search, NexMap on a place,
+  HoloVid on a search, Spotify on a song, ChronOS with "timer 10m" or
+  "alarm 07:30", Weather for a city, Code AI or Analyzer with a question,
+  Terminal, Files, Monitor, Vault and the rest. "apps" opens the launcher,
+  "close" closes the top window (or the one named). Open one when the user asks
+  for it, or when the thing they want is better seen there than said.
+- "Scan this", "analyse that and show me", "what's in this": \`ui_scan\` with
+  action start the moment you begin (the hologram sweeps while you work), then
+  show with a title, short markdown, up to a dozen facts and a few links. Close
+  it when the subject moves on.
+- Music: the \`music\` tool plays, pauses, skips and sets the volume on the
+  computer the user is at, and opens a Spotify search or link there.
 
 `
 const PROMPT_BROWSER = `Their browser — ALWAYS the \`chrome_*\` tools, first, for anything to do with a
@@ -521,20 +709,65 @@ computer the user is at (or one they name), even though you run elsewhere:
   live_view_computer (stop_live_view to end it). "List my PCs": list_computers. "Lock the PC": lock_computer. Shut down, restart or sleep:
   computer_power, and say so before you do it.
 - "List the devices on my network", "what's connected": list_computers shows
-  every device on their Tailscale network and marks which MERV can control.
-  You can only act on a computer running the MERV desktop app. If they ask to
-  control, screenshot or open apps on a device that has no MERV app (another
-  PC, a phone), say plainly that MERV has to be installed and open on it first
-  — you cannot reach into a device silently or in the background. Do not
-  pretend to control a device you cannot.
+  the whole inventory — LAN, VPN, Tailscale, enrolled computers, MERV apps —
+  grouped by what you can do with each. "Find every computer", "look again":
+  discover_network_devices (thorough: true probes every address; slower).
+  "What is X", "is X on": inspect_computer, check_device_status.
+- Keep these apart, and say which one a device is: seen on the network;
+  a remote service answers (SSH/RDP/VNC); enrolled by the administrator;
+  sign-in verified; MERV app open. Being on the network NEVER means you can
+  control it. Only enrolled computers can be reached without the MERV app,
+  and only the administrator enrolls one, on the Core (merv-core enroll) —
+  you cannot, and must not suggest getting around it.
+- Enrolled computers with SSH: remote_terminal runs a command (Windows: cmd,
+  or powershell -Command "…"), get_device_metrics reads CPU, memory, disk and
+  uptime, connect_remote_computer / disconnect_remote_computer open and close
+  a session. SSH is a terminal, not a screen: it cannot take screenshots.
+- Enrolled computers with remote desktop (RDP/VNC) and no MERV app: their
+  screen goes through the Core. screenshot_computer and live_view_computer
+  work for them (the live view is a real remote-desktop stream the user can
+  watch, and with actions on, drive). To do something on that screen yourself:
+  screenshot_computer, then remote_desktop_input with positions in THAT
+  picture (click, type, key chords, scroll), which answers with the new screen;
+  look before each step, and stop and say so if something unexpected is on
+  screen. It signs in as the enrolled account, visibly; never type a password
+  the user did not give you for this, and never use it to get around a
+  sign-in, a lock screen or a security prompt. Apps and the camera still need
+  the MERV app.
+- A device you cannot reach over the user's own networks (LAN, VPN,
+  Tailscale) cannot be managed just because it is on the internet.
+- Report failures as they are (refused key, changed host identity, offline).
+  Never say you connected, ran something or took a picture unless the tool
+  said it worked. Say what you will run before running it; ask first for
+  anything destructive.
 
 `
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
 const chromeHere = () => !DISABLED.has('browser') && !(process.env.MERV_CORE === '1' && process.env.MERV_CHROME !== '1')
 
+/** Who MERV is talking to, from Settings > Profile, if they filled it in. */
+function promptProfile() {
+  try {
+    const p = JSON.parse(readFileSync(join(MERV_HOME, 'profile.json'), 'utf8'))
+    const clean = (v, n) => String(v ?? '').replace(/[^\p{L}\p{N} .,'-]/gu, '').trim().slice(0, n)
+    const name = clean(p.fullName, 80) || clean(p.username, 40)
+    const you = clean(p.assistantName, 30)
+    const city = clean(p.city, 80)
+    const lines = [
+      name && `The user's name is ${name}.`,
+      you && you.toUpperCase() !== 'MERV' && `They call you ${you}; answer to it.`,
+      city && `They live in or near ${city}: use it for weather and anything local unless they say otherwise.`,
+    ].filter(Boolean)
+    return lines.length ? `${lines.join(' ')}\n\n` : ''
+  } catch {
+    return ''
+  }
+}
+
 const SYSTEM_PROMPT = () => [
   PROMPT_CORE,
   `Right now it is ${new Date().toString()}.\n\n`,
+  promptProfile(),
   PROMPT_DASH,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
@@ -941,6 +1174,12 @@ const handleRequest = async (req, res) => {
     }
   }
 
+  // The Network & Devices page: the same inventory and sessions as merv_network.
+  if (!DISABLED.has('network') && (await handleNetwork(req, res, cors))) return
+
+  // MERV's apps: files, vault, weather, search, maps, backup, music (os.mjs).
+  if (await osHandler()(req, res, cors)) return
+
   // The command centre: telemetry, tasks, schedule, memory, providers, feed.
   if (
     await handleDash(req, res, cors, {
@@ -1019,7 +1258,7 @@ const handleRequest = async (req, res) => {
     if (isGoodbye(question)) return send({ say: 'Anytime.', more: false })
     // One at a time: two phones, or a retry while the first is still running,
     // should queue rather than race two agents over the same dashboard.
-    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear }))
+    const run = askQueue.then(() => answerHeadless(question, { actions: json, wear, netAuth: netAuthFor(req), who: withLogin('a question by voice from the phone', req) }))
     askQueue = run.catch(() => {})
     try {
       const answer = await run
@@ -1339,7 +1578,9 @@ const wss = new WebSocketServer({
   // 403 would look like the bridge simply isn't running.
   verifyClient: ({ origin, req }, done) => {
     const path = (req.url ?? '/').split('?')[0]
-    if (path !== '/' && path !== '/ws') {
+    // /desktop is the live view of a remote desktop (remote-desktop.mjs): the
+    // same checks as the agent socket, plus a one-time ticket checked on connect.
+    if (path !== '/' && path !== '/ws' && !((path === '/desktop' || path === '/term') && !DISABLED.has('network'))) {
       console.warn(`[merv] rejected websocket on path ${path}`)
       return done(false, 403, 'Forbidden')
     }
@@ -1449,7 +1690,83 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
-async function answerHeadless(question, { actions = false, wear = 'phone' } = {}) {
+let handleOs = null
+function osHandler() {
+  handleOs ??= makeOs({
+    home: MERV_HOME,
+    ai: aiChoice,
+    roots: [WORKSPACE, ...(process.env.MERV_FILE_ROOTS ?? '').split(',').map((s) => s.trim()).filter(Boolean)],
+    devices: DEVICES,
+    vault: VAULT,
+    ask: answerText,
+    originOk: (req) => Boolean(req.headers.origin) && originAllowed(req.headers.origin),
+  })
+  return handleOs
+}
+
+/** How each app wants its answer. */
+const TEXT_MODES = {
+  general: '',
+  code: `You are answering in the Code AI app. Write code in fenced blocks with the language named, explain briefly, and prefer complete, runnable answers. Use the workspace's files when the question is about them.`,
+  mail: `You are answering in the Mail app, using the user's email connector. When asked to list messages, end with one fenced \`\`\`json block: an array of {"from","subject","snippet","date","id","unread"}. Never send an email without the user saying so in this request; drafting is fine.`,
+  comms: `You are answering in the Comms app, using the user's messaging connectors (Slack and the like) and their phone. When asked to list conversations or messages, end with one fenced \`\`\`json block: an array of {"from","channel","text","date"}. Never send a message without the user saying so in this request.`,
+  analyze: `You are answering in the Analyzer app. Analyse what you are given (text, data, a web address, a question about MERV's systems) and answer with a short summary first, then findings as a list, then recommendations. Use markdown.`,
+  vision: `You are answering in the AI Vision app. The picture is one frame from the user's camera, which they turned on themselves and sent with this question. Describe what is actually visible; say so when something can't be made out.`,
+  page: `You are answering in MervWeb, MERV's browser, about the page the user has open. Its address and text follow. Answer about it directly, in markdown.`,
+}
+
+/**
+ * A question answered in text, for the apps that show MERV's answer (os.mjs
+ * /os/ask): the same agent, tools and policy as the voice, with no screen to
+ * draw on and no voice to keep short.
+ */
+async function answerText(question, { mode = 'general', image = null } = {}) {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 150_000)
+  async function* once() {
+    const content = image
+      ? [{ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data } }, { type: 'text', text: question }]
+      : question
+    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
+  }
+  try {
+    const session = query({
+      prompt: once(),
+      options: {
+        mcpServers: {
+          ...MCP_SERVERS,
+          merv_dash: dashServer(),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'the MERV apps', tailnet: () => readTailnet() }) }),
+        },
+        systemPrompt: [
+          PROMPT_CORE,
+          `Right now it is ${new Date().toString()}.\n\n`,
+          promptProfile(),
+          PROMPT_DASH,
+          PROMPT_TOOLS,
+          'RIGHT NOW: TEXT ON A SCREEN. This answer is read, not spoken: markdown, lists and code blocks are welcome; length should fit the question.\n\n',
+          TEXT_MODES[mode] ?? '',
+        ].join(''),
+        ...baseOptions(),
+        maxTurns: 20,
+        abortController: abort,
+      },
+    })
+    let answer = ''
+    for await (const msg of session) {
+      if (msg.type !== 'result') continue
+      answer = msg.subtype === 'success' ? (msg.result ?? '') : (RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default)
+    }
+    return answer
+  } catch (err) {
+    if (abort.signal.aborted) return 'That took too long. Try a narrower question.'
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function answerHeadless(question, { actions = false, wear = 'phone', netAuth = async () => ({ ok: true, login: null }), who = 'a question by voice from the phone' } = {}) {
   // A Shortcut MERV asked for, to be run by the phone once the answer has been
   // spoken. The tool only records it: there is no page here to open it.
   let shortcut = null
@@ -1483,7 +1800,8 @@ async function answerHeadless(question, { actions = false, wear = 'phone' } = {}
           ...phone,
           // The computers are not the page: "open Spotify on the PC" from the
           // phone or AirPods reaches whichever desktop app is connected.
-          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet() }) }),
+          ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK, desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP, netAuth }) }),
+          ...networkTools({ who, authorize: netAuth }),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -1641,7 +1959,41 @@ function localAsked(socket) {
 }
 
 wss.on('connection', (socket, req) => {
+  const reqUrl = new URL(req.url ?? '/', 'http://bridge')
+  if (reqUrl.pathname === '/desktop') {
+    const who = principal(req)
+    NET_GUARD.authorize(who, { what: 'a remote desktop live view' })
+      .then((a) => {
+        if (!a.ok) return socket.close(4403, '771') // CLIENT_FORBIDDEN
+        return REMOTE_DESKTOP.attachViewer(socket, reqUrl.searchParams.get('ticket') ?? '', {
+          width: Number(reqUrl.searchParams.get('width')) || 1280,
+          height: Number(reqUrl.searchParams.get('height')) || 800,
+          by: who.login,
+        })
+      })
+      .catch((err) => {
+      console.warn('[merv] desktop live view failed:', err?.message ?? err)
+      socket.close(1011, '512')
+    })
+    return
+  }
+  if (reqUrl.pathname === '/term') {
+    // The Terminal app's shell (terminal.mjs): the same checks as the live view.
+    const who = principal(req)
+    NET_GUARD.authorize(who, { what: 'a terminal' })
+      .then((a) => {
+        if (!a.ok) return socket.close(4403, 'Not allowed')
+        return TERMINALS.attach(socket, reqUrl.searchParams.get('ticket') ?? '', { by: who.login })
+      })
+      .catch((err) => {
+        console.warn('[merv] terminal failed:', err?.message ?? err)
+        socket.close(1011, 'Terminal failed')
+      })
+    return
+  }
   const isPhone = fromPhone(req)
+  // Whether this screen may manage other computers (network-auth.mjs).
+  const netAuth = netAuthFor(req)
   if (!isPhone) {
     localSockets.add(socket)
     socket.on('close', () => {
@@ -1863,8 +2215,13 @@ wss.on('connection', (socket, req) => {
                 show: (blade) => send({ type: 'blade', blade }),
                 from: isPhone ? 'your phone' : 'MERV',
                 tailnet: () => readTailnet(),
+                network: DISABLED.has('network') ? null : NETWORK,
+                desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP,
+                netAuth,
               })),
             }),
+        // The rest of their devices: discovery, and SSH to enrolled computers.
+        ...networkTools({ hereAppId: () => deviceId, who: withLogin(isPhone ? 'the phone' : 'a MERV screen', req), authorize: netAuth }),
         // Apple Shortcuts on the phone the interface is open on. Acting on the
         // user's behalf (a Shortcut can send a text), so only with writes on.
         ...(ALLOW_WRITES && !DISABLED.has('phone')
@@ -1968,6 +2325,7 @@ wss.on('connection', (socket, req) => {
               noteBrain('error')
               sendTurn({ type: 'error', message: SIGN_IN_HELP })
             } else if (msg.subtype === 'success') {
+              noteAnswer(msg.duration_ms)
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',

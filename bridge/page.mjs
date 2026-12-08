@@ -58,11 +58,34 @@ addEventListener('message', function (e) {
   if (d.to === 'bottom') { window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }); return }
   window.scrollBy({ top: d.dy || 0, behavior: d.smooth ? 'smooth' : 'auto' })
 })
+// Links and search forms ask the window to go there (MervWeb follows them
+// through the bridge) instead of leaving for the publisher, which the frame's
+// policy would block anyway. Only http(s), and only a request: the window
+// decides.
+document.addEventListener('click', function (e) {
+  var a = e.target && e.target.closest ? e.target.closest('a[href]') : null
+  if (!a) return
+  var href = a.href
+  if (!/^https?:/i.test(href)) return
+  if (href.split('#')[0] === location.href.split('#')[0] && a.hash) return
+  e.preventDefault()
+  try { parent.postMessage({ merv: 'nav', url: href }, '*') } catch (err) {}
+}, true)
+document.addEventListener('submit', function (e) {
+  var f = e.target
+  if (!f || (f.method || 'get').toLowerCase() !== 'get') return
+  e.preventDefault()
+  try {
+    var u = new URL(f.action || location.href)
+    new FormData(f).forEach(function (v, k) { if (typeof v === 'string') u.searchParams.set(k, v) })
+    if (/^https?:/i.test(u.href)) parent.postMessage({ merv: 'nav', url: u.href }, '*')
+  } catch (err) {}
+}, true)
 // Announce, so the blade knows the listener exists rather than posting into a
 // document that has rendered but not yet run anything. Without this the first
 // scroll of every article is silently dropped, which reads as scrolling being
 // broken rather than early.
-try { parent.postMessage({ merv: 'ready' }, '*') } catch (e) {}
+try { parent.postMessage({ merv: 'ready', title: document.title }, '*') } catch (e) {}
 `
 
 const MAX_PAGE_BYTES = 8 * 1024 * 1024
