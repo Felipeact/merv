@@ -27,6 +27,8 @@ export function deviceView(r) {
     mac: r.mac,
     platform: r.platform,
     platformVerified: r.platformVerified,
+    // Phone, printer, TV…: a guess from which ports answered (lan-discovery.mjs).
+    kind: r.kind ?? null,
     sources: r.sources,
     networks: r.networks,
     protocols: r.protocols,

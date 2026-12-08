@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Activity, AlertTriangle, Brain, Camera, CheckCircle, ChevronRight, Cpu,
-  Eye, Hand, Info, KeyRound, Lock, Mic, Network, Scan,
+  Eye, GraduationCap, Hand, Info, KeyRound, Lock, Mic, Network, Plug, Scan,
   Settings as Gear, Shield, User, X, XCircle, Zap, type LucideIcon,
 } from 'lucide-react'
 import { useStore } from '../../store'
@@ -10,7 +10,7 @@ import { nextVoice, toggleHands } from '../../lib/actions'
 import { refreshDash } from '../../lib/dash'
 import { inIosApp, postToApp } from '../../lib/iosApp'
 import { diag } from '../../lib/hands'
-import { AiSection, KeysSection, ProfileSection } from './os/SettingsParts'
+import { AiSection, ConnectorsSection, KeysSection, LearningSection, ProfileSection } from './os/SettingsParts'
 import { C, mono, orb, raj, rgb } from './theme'
 import { notify, useToasts, type Toast } from './data'
 
@@ -114,12 +114,14 @@ export function Toggle({ label, value, onChange, color = C.cyan, note }: { label
 
 /* ---------------------------------------------------------------- settings */
 
-type Section = 'profile' | 'voice' | 'ai' | 'keys' | 'access' | 'security'
+type Section = 'profile' | 'voice' | 'ai' | 'learning' | 'keys' | 'connectors' | 'access' | 'security'
 const SECTIONS: { id: Section; label: string; icon: LucideIcon; color: string }[] = [
   { id: 'profile', label: 'PROFILE', icon: User, color: C.sky },
   { id: 'voice', label: 'VOICE & INPUT', icon: Mic, color: C.cyan },
   { id: 'ai', label: 'AI MODEL', icon: Brain, color: C.purple },
+  { id: 'learning', label: 'LEARNING', icon: GraduationCap, color: C.purple },
   { id: 'keys', label: 'API KEYS', icon: KeyRound, color: '#6366f1' },
+  { id: 'connectors', label: 'CONNECTORS', icon: Plug, color: C.cyan },
   { id: 'access', label: 'ACCESS', icon: Eye, color: C.amber },
   { id: 'security', label: 'SECURITY', icon: Shield, color: C.green },
 ]
@@ -211,7 +213,9 @@ export function SettingsPanel() {
               )}
               {section === 'profile' && <ProfileSection />}
               {section === 'ai' && <AiSection />}
+              {section === 'learning' && <LearningSection />}
               {section === 'keys' && <KeysSection onOpen={close} />}
+              {section === 'connectors' && <ConnectorsSection />}
               {section === 'access' && (
                 <>
                   <Kv

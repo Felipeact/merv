@@ -26,6 +26,14 @@ export type Weather = {
 export type SearchResult = { title: string; url: string; snippet: string; image: string | null }
 export type Video = { id: string; title: string; channel: string; length: string; views: string; thumb: string }
 export type Profile = { username: string; fullName: string; assistantName: string; city: string }
+/** A connector (MCP server) MERV can use: from Claude Code's config or added in Settings. Never a key's value. */
+export type Connector = { name: string; source: 'claude' | 'merv'; type: string; target: string; secrets: string[]; enabled: boolean }
+export type Connectors = { account: boolean; servers: Connector[]; writes: boolean }
+
+/** Something MERV learned about serving the user (bridge/lessons.mjs). */
+export type Lesson = { id: string; text: string; why: string; from: 'correction' | 'preference' | 'worked'; at: string; times: number }
+export type Lessons = { on: boolean; items: Lesson[] }
+
 export type AiChoice = { model: string; effort: string; models: string[]; efforts: string[]; defaults: { model: string; effort: string } }
 export type SyncState = { configured: boolean; remote: string | null; last: { at: string; commit: string; files: string[]; changed: boolean } | null; running: boolean }
 
@@ -45,6 +53,10 @@ export const os = {
   setKey: (name: string, value: string | null) => post<{ keys: VaultKey[] }>('/os/vault', { name, value }),
   ai: () => get<AiChoice>('/os/ai'),
   setAi: (c: { model?: string | null; effort?: string | null }) => post<AiChoice>('/os/ai', c),
+  connectors: () => get<Connectors>('/os/connectors'),
+  lessons: () => get<Lessons>('/os/lessons'),
+  lesson: (c: Record<string, unknown>) => post<Lessons>('/os/lessons', c),
+  connector: (c: Record<string, unknown>) => post<Connectors>('/os/connectors', c),
   profile: () => get<Profile>('/os/profile'),
   saveProfile: (p: Profile) => post<Profile>('/os/profile', p),
   weather: (q: string) => get<Weather>(`/os/weather?q=${enc(q)}`),

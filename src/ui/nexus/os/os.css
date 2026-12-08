@@ -816,3 +816,12 @@ h3.md-h, h4.md-h { font-size: 15px; color: #93c5fd; }
   outline: 0;
 }
 .nx-win select option { background: #041223; }
+
+/* Settings → Connectors */
+.st-conn .nx-kv { align-items: center; gap: 10px; }
+.st-conn .nx-kv > span:first-child { flex: 1 1 auto; min-width: 0; color: rgba(255, 255, 255, 0.8); }
+.st-form { display: grid; gap: 10px; padding: 14px; }
+.st-form label { display: grid; gap: 4px; }
+.st-form label small { color: rgba(0, 245, 255, 0.6); letter-spacing: 0.12em; font-size: 10px; }
+.st-form .ap-note { margin: 0; }
+.st-conn .nx-kv > span:first-child > b { font-size: 13px; color: rgba(255, 255, 255, 0.85); text-align: left; }

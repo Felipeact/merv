@@ -412,3 +412,47 @@ test('policy: looking at the network is free, running commands needs actions on'
   assert.equal(decideTool('mcp__merv_network__remote_desktop_input', false), false)
   assert.equal(decideTool('mcp__merv_network__remote_desktop_input', true), true)
 })
+
+test('arp -a is read on Windows and macOS, and broadcast/multicast entries are not devices', async () => {
+  const { parseArpA, readNeighbours } = await import('../bridge/lan-discovery.mjs')
+  const win = `Interface: 192.168.1.10 --- 0x7
+  Internet Address      Physical Address      Type
+  192.168.1.1           a4-2b-b0-11-22-33     dynamic
+  192.168.1.23          f0-18-98-aa-bb-cc     dynamic
+  192.168.1.255         ff-ff-ff-ff-ff-ff     static
+  224.0.0.251           01-00-5e-00-00-fb     static`
+  assert.deepEqual(parseArpA(win).map((n) => [n.address, n.mac]), [['192.168.1.1', 'a4:2b:b0:11:22:33'], ['192.168.1.23', 'f0:18:98:aa:bb:cc']])
+  const mac = `? (192.168.1.1) at a4:2b:b0:11:22:33 on en0 ifscope [ethernet]
+? (192.168.1.40) at 6:5:4:3:2:1 on en0 ifscope [ethernet]
+? (192.168.1.99) at (incomplete) on en0 ifscope [ethernet]`
+  const m = parseArpA(mac)
+  assert.deepEqual(m.map((n) => [n.address, n.mac, n.iface]), [['192.168.1.1', 'a4:2b:b0:11:22:33', 'en0'], ['192.168.1.40', '06:05:04:03:02:01', 'en0']])
+  const seen = await readNeighbours({ platform: 'win32', exec: async (bin) => (bin === 'arp' ? win : null) })
+  assert.equal(seen.length, 2)
+})
+
+test('a device that refuses a connection is still a device, and its kind is guessed from what answers', async () => {
+  const { identify, guessKind } = await import('../bridge/lan-discovery.mjs')
+  const refusesAll = async () => ({ open: false, alive: true })
+  const r = await identify('192.168.1.50', { probe: refusesAll })
+  assert.equal(r.alive, true)
+  assert.deepEqual(r.services, [])
+  const phone = await identify('192.168.1.51', { probe: async (_a, port) => ({ open: port === 62078, alive: true }) })
+  assert.equal(phone.kind, 'phone')
+  assert.equal(guessKind({ hints: ['ipp'] }), 'printer')
+  assert.equal(guessKind({ hints: ['http'], address: '192.168.1.1' }), 'router')
+  const silent = await identify('192.168.1.52', { probe: async () => ({ open: false, alive: false }) })
+  assert.equal(silent.alive, false)
+})
+
+test("a device's own mDNS name is read from its answer", async () => {
+  const { readPtrAnswer } = await import('../bridge/lan-discovery.mjs')
+  const label = (s) => Buffer.concat([...s.split('.').map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)])), Buffer.from([0])])
+  const q = label('23.1.168.192.in-addr.arpa')
+  const target = label('Alexs-iPhone.local')
+  // Header with one answer, no question; the answer name points nowhere special.
+  const header = Buffer.from([0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+  const rr = Buffer.concat([q, Buffer.from([0, 12, 0x80, 1, 0, 0, 0, 120, 0, target.length]), target])
+  assert.equal(readPtrAnswer(Buffer.concat([header, rr])), 'Alexs-iPhone')
+  assert.equal(readPtrAnswer(Buffer.from([1, 2, 3])), null)
+})

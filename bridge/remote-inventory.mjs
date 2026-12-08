@@ -165,6 +165,7 @@ export function mergeInventory({ lan = [], tailnet = [], enrolled = [], apps = [
     mervApp: null,
     self: false,
     tailscale: null,
+    kind: null,
   })
   const add = (r, src) => {
     if (!r.sources.includes(src)) r.sources.push(src)
@@ -229,6 +230,9 @@ export function mergeInventory({ lan = [], tailnet = [], enrolled = [], apps = [
       r.lastSeen = now
     }
     if (d.banner) r.banner = d.banner
+    if (d.kind && !r.kind) r.kind = d.kind
+    // A name the device gave itself beats a bare address.
+    if (d.name && /^[\d.:]+$/.test(r.name ?? '')) r.name = d.name
     index(r)
   }
 

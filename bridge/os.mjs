@@ -53,6 +53,55 @@ const MAX_UPLOAD = 200 * 1024 * 1024
 const MAX_TEXT_SAVE = 2 * 1024 * 1024
 const TILE_UA = 'MERV-personal-assistant/1.0 (self-hosted)'
 
+/** JSON from a public map service, under MERV's own name (their usage policies ask for one). */
+async function mapJson(url) {
+  const r = await fetchBytes(url, { maxBytes: 1024 * 1024, headers: { accept: 'application/json', 'user-agent': TILE_UA } })
+  return JSON.parse(r.body.toString('utf8'))
+}
+
+/**
+ * Places matching some words, for the map.
+ *
+ * Nominatim alone made the map look broken whenever it turned this address
+ * away (it rate-limits and refuses many servers): "Vancouver" found nothing.
+ * Photon and Open-Meteo search the same kind of data and answer without a
+ * key, so they are tried next.
+ */
+export async function places(words) {
+  const q = encodeURIComponent(words)
+  const tries = [
+    async () =>
+      (await mapJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q=${q}`)).map((h) => ({
+        name: h.display_name, lat: Number(h.lat), lon: Number(h.lon), type: h.type, bbox: h.boundingbox?.map(Number) ?? null,
+      })),
+    async () =>
+      ((await mapJson(`https://photon.komoot.io/api/?limit=8&q=${q}`)).features ?? []).map((f) => {
+        const p = f.properties ?? {}
+        const e = p.extent // [west, north, east, south]
+        return {
+          name: [p.name, p.city !== p.name ? p.city : null, p.state, p.country].filter(Boolean).join(', '),
+          lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], type: p.osm_value ?? p.type ?? 'place',
+          bbox: e ? [e[3], e[1], e[0], e[2]] : null,
+        }
+      }),
+    async () =>
+      ((await mapJson(`https://geocoding-api.open-meteo.com/v1/search?count=8&language=en&name=${q}`)).results ?? []).map((g) => ({
+        name: [g.name, g.admin1, g.country].filter(Boolean).join(', '), lat: g.latitude, lon: g.longitude, type: g.feature_code === 'PPLC' ? 'capital' : 'city', bbox: null,
+      })),
+  ]
+  let failed = null
+  for (const t of tries) {
+    try {
+      const hits = (await t()).filter((h) => Number.isFinite(h.lat) && Number.isFinite(h.lon) && h.name)
+      if (hits.length) return hits
+    } catch (err) {
+      failed ??= err
+    }
+  }
+  if (failed) throw failed
+  return []
+}
+
 /* ------------------------------------------------------------------ vault */
 
 export function makeVault({ file, keyPath }) {
@@ -235,7 +284,7 @@ function ddgResults(html, linkClass, snippetClass) {
   return results
 }
 
-export function makeOs({ home, roots, devices, vault, ai = null, ask = null, originOk = () => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, writes = false, audit = null, originOk = () => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -598,6 +647,44 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, ori
         }
       }
 
+      /* ---------- connectors (MCP servers), see connectors.mjs */
+      if (p === '/os/connectors' && connectors) {
+        if (req.method === 'GET') return json(200, { ...connectors.list(), writes })
+        const b = await body(req)
+        const action = String(b.action ?? '')
+        const name = String(b.name ?? '').slice(0, 40)
+        // More reach for MERV waits for actions on; less never does.
+        const grows = action === 'add' || (action === 'toggle' && b.enabled) || (action === 'account' && b.on)
+        if (grows && !writes) return json(403, { error: 'Adding or switching on a connector needs actions on. On the Core: merv-core actions on (on a computer: MERV tray menu → allow actions).' })
+        try {
+          if (action === 'add') connectors.add({ name, type: b.type, url: b.url, command: b.command, args: b.args, secrets: b.secrets })
+          else if (action === 'remove') connectors.remove(name)
+          else if (action === 'toggle') connectors.toggle(name, Boolean(b.enabled))
+          else if (action === 'account') connectors.setAccount(Boolean(b.on))
+          else return json(400, { error: 'unknown action' })
+        } catch (err) {
+          return json(400, { error: err.message })
+        }
+        audit?.log?.('connector-change', { action, name: name || undefined, on: action === 'account' ? Boolean(b.on) : action === 'toggle' ? Boolean(b.enabled) : undefined })
+        return json(200, { ...connectors.list(), writes })
+      }
+
+      /* ---------- what MERV has learned, see lessons.mjs */
+      if (p === '/os/lessons' && lessons) {
+        if (req.method === 'GET') return json(200, lessons.list())
+        const b = await body(req)
+        if (b.action === 'forget') {
+          const r = lessons.forget(String(b.id ?? ''))
+          if (r.error) return json(400, r)
+        } else if (b.action === 'learning') lessons.setOn(Boolean(b.on))
+        else if (b.action === 'teach') {
+          // Taught from Settings by the user themselves.
+          const r = lessons.learn({ lesson: b.lesson, from: 'preference', why: 'taught in Settings' })
+          if (r.error) return json(400, r)
+        } else return json(400, { error: 'unknown action' })
+        return json(200, lessons.list())
+      }
+
       if (p === '/os/profile') {
         if (req.method === 'GET') return json(200, profile())
         const b = await body(req)
@@ -626,9 +713,7 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, ori
       if (p === '/os/geo') {
         const s = (q.get('q') ?? '').trim().slice(0, 200)
         if (!s) return json(400, { error: 'Search for where?' })
-        const r = await fetchText(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q=${encodeURIComponent(s)}`, { timeoutMs: 10_000, maxBytes: 1024 * 1024, accept: 'application/json' })
-        const hits = JSON.parse(r.text)
-        return json(200, { results: hits.map((h) => ({ name: h.display_name, lat: Number(h.lat), lon: Number(h.lon), type: h.type, bbox: h.boundingbox?.map(Number) ?? null })) })
+        return json(200, { results: await places(s) })
       }
       {
         const t = /^\/os\/tile\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(p)
@@ -642,10 +727,20 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, ori
             if (Date.now() - s.mtimeMs < 14 * 86400_000) png = await readFile(file)
           } catch {}
           if (!png) {
-            const r = await fetchBytes(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`, { headers: { 'user-agent': TILE_UA } })
-            png = r.body
-            await mkdir(dirname(file), { recursive: true })
-            await writeFile(file, png)
+            // OpenStreetMap's own tiles, then CARTO's (same map data) when
+            // OSM turns this address away, then a cached tile however old:
+            // an old street beats a grey square.
+            for (const url of [`https://tile.openstreetmap.org/${z}/${x}/${y}.png`, `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`]) {
+              try {
+                png = (await fetchBytes(url, { headers: { 'user-agent': TILE_UA } })).body
+                break
+              } catch {}
+            }
+            if (png) {
+              await mkdir(dirname(file), { recursive: true })
+              await writeFile(file, png)
+            } else png = await readFile(file).catch(() => null)
+            if (!png) return json(502, { error: 'map tiles unavailable' })
           }
           res.writeHead(200, { ...cors, 'content-type': 'image/png', 'cache-control': 'max-age=86400', 'x-content-type-options': 'nosniff' })
           res.end(png)
