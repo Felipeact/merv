@@ -15,6 +15,7 @@
  *   node bridge/server.mjs
  */
 
+import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
@@ -417,6 +418,7 @@ const handleNetwork = makeNetworkHttp({
   sessions: SESSIONS,
   audit: AUDIT,
   terminals: TERMINALS,
+  devices: DEVICES,
   allowWrites: ALLOW_WRITES,
   authorize: (req, path) => NET_GUARD.authorize(principal(req), { what: `the Network & Devices page (${path})` }),
   security: netSecurity,
@@ -1390,11 +1392,18 @@ const handleRequest = async (req, res) => {
       })
       return res.end(
         `<!doctype html><meta charset="utf-8"><style>
-           body{margin:0;padding:26px;background:transparent;color:#7fb6bf;
+           html{background:#06101a}
+           body{margin:0;padding:26px;background:#06101a;color:#7fb6bf;
                 font:400 13px/1.6 ui-monospace,monospace}
            b{color:#cfe9ee;font-weight:500;display:block;margin-bottom:6px}
          </style><b>This page could not be opened.</b>${
            String(err?.message ?? 'unknown error').replace(/[<&]/g, '')
+         }${
+           // 403/429 here is nearly always the site's bot protection turning
+           // the bridge away; the visitor's own browser usually gets in.
+           /said (401|403|429)/.test(err?.message ?? '')
+             ? '<p>The site turned MERV away (it blocks automated visits). Open it in your own browser with the ↗ button below.</p>'
+             : ''
          }`,
       )
     }
@@ -2067,6 +2076,28 @@ wss.on('connection', (socket, req) => {
   /** This conversation's device tools, to stop a live view when it closes. */
   let devicesHere = null
 
+  /**
+   * Terminals on this socket's computer (the Terminal app, through
+   * bridge/terminal.mjs). The app runs the shell (desktop/terminal.cjs); this
+   * passes keystrokes down and output back, and keeps none of either.
+   */
+  const relayed = new Map()
+  const termRelay = {
+    open({ cols, rows }) {
+      const tid = randomUUID()
+      const t = { data: () => {}, done: () => {} }
+      relayed.set(tid, t)
+      send({ type: 'term-open', tid, cols, rows })
+      return {
+        onData: (fn) => (t.data = fn),
+        onEnd: (fn) => (t.done = fn),
+        write: (d) => send({ type: 'term-in', tid, d }),
+        kill: () => {
+          if (relayed.delete(tid)) send({ type: 'term-close', tid })
+        },
+      }
+    },
+  }
   const ask = (kind, args, timeoutMs = 20_000) =>
     new Promise((resolve, reject) => {
       if (socket.readyState !== socket.OPEN) {
@@ -2418,8 +2449,20 @@ wss.on('connection', (socket, req) => {
     if (msg.type === 'device-hello') {
       // A desktop app, offering this computer to act on.
       if (deviceId) DEVICES.gone(deviceId)
-      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask })
+      deviceId = DEVICES.add({ name: msg.name, platform: msg.platform, ask, terminal: msg.terminal === true, term: termRelay })
       console.log(`[merv] computer connected: ${msg.name} (${msg.platform})`)
+      return
+    }
+
+    // The desktop app's side of a terminal opened through it (termRelay).
+    if ((msg.type === 'term-out' || msg.type === 'term-end') && typeof msg.tid === 'string') {
+      const t = relayed.get(msg.tid)
+      if (!t) return
+      if (msg.type === 'term-out' && typeof msg.d === 'string') t.data(msg.d)
+      if (msg.type === 'term-end') {
+        relayed.delete(msg.tid)
+        t.done(String(msg.why ?? 'shell exited').slice(0, 80), Number(msg.code) || 0)
+      }
       return
     }
 
@@ -2482,6 +2525,8 @@ wss.on('connection', (socket, req) => {
   })
 
   socket.on('close', () => {
+    for (const t of relayed.values()) t.done('the MERV app disconnected')
+    relayed.clear()
     devicesHere?.stopLive?.()
     if (deviceId) DEVICES.gone(deviceId)
     noteSession(-1)

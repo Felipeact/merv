@@ -77,6 +77,7 @@ export function makeNetworkHttp({
   sessions,
   audit,
   terminals = null,
+  devices = null,
   allowWrites = false,
   who: page = 'the dashboard',
   readBody,
@@ -140,6 +141,13 @@ export function makeNetworkHttp({
           case '/net/state':
             await network.current().catch(() => {})
             return reply(200, await state())
+          case '/net/terminals': {
+            // Where the Terminal app can open a shell: the Core, computers with
+            // the MERV app (marked when their owner has not turned it on), and
+            // enrolled computers over SSH (in /net/state).
+            const apps = (devices?.list() ?? []).map((d) => ({ id: `app:${d.id}`, name: d.name, platform: d.platform || null, allowed: Boolean(d.terminal) }))
+            return reply(200, { writes: allowWrites, core: Boolean(terminals), apps })
+          }
           case '/net/audit': {
             const n = Math.min(500, Math.max(1, Number(url.searchParams.get('n')) || 100))
             return reply(200, { events: audit?.tail(n).reverse() ?? [] })
@@ -156,6 +164,20 @@ export function makeNetworkHttp({
       if (url.pathname === '/net/discover') {
         await network.refresh({ sweep: Boolean(b.thorough) })
         return reply(200, await state())
+      }
+
+      if (url.pathname === '/net/terminal' && (b.id === 'core' || String(b.id ?? '').startsWith('app:'))) {
+        if (!terminals) return fail('The Terminal is turned off on this MERV.')
+        const size = { by: a.login ?? null, cols: Number(b.cols) || 100, rows: Number(b.rows) || 30 }
+        let t
+        if (b.id === 'core') t = terminals.coreTicket(size)
+        else {
+          const d = devices?.list().find((x) => `app:${x.id}` === b.id)
+          if (!d) return fail('That computer closed its MERV app. Refresh and try again.', 404)
+          t = terminals.deviceTicket(d, size)
+        }
+        if (t.error) return fail(t.error)
+        return reply(200, t)
       }
 
       const r = await record(String(b.id ?? ''))

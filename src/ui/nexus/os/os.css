@@ -221,6 +221,7 @@ select.ap-input option { background: #041223; }
 .ap-empty-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 16px; color: var(--ac, #00f5ff); background: color-mix(in srgb, var(--ac, #00f5ff) 8%, transparent); border: 1px solid color-mix(in srgb, var(--ac, #00f5ff) 22%, transparent); margin-bottom: 4px; }
 .ap-live { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #22c55e; box-shadow: 0 0 8px #22c55e; animation: ap-pulse 1.6s ease-in-out infinite; }
 .ap-live.red { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.ap-live-tag { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-size: 11px; color: #22c55e; letter-spacing: .06em; }
 @keyframes ap-pulse { 50% { opacity: 0.35; } }
 .ap-meter { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
 .ap-meter > i { display: block; height: 100%; background: var(--ac, #00f5ff); box-shadow: 0 0 8px var(--ac, #00f5ff); transition: width 0.3s; }
@@ -330,7 +331,7 @@ h3.md-h, h4.md-h { font-size: 15px; color: #93c5fd; }
 @keyframes web-load { from { left: -40%; } to { left: 100%; } }
 .web-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .web-body > :first-child { flex: 1; min-width: 0; }
-.web-frame { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+.web-frame { width: 100%; height: 100%; border: 0; background: #06101a; display: block; }
 .web-home { display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 48px 24px; overflow: auto; }
 .web-home h1, .web-home b { font-family: Orbitron, sans-serif; letter-spacing: 0.24em; color: #00f5ff; text-shadow: 0 0 18px rgba(0, 245, 255, 0.5); }
 .web-home-search { width: min(560px, 100%); }

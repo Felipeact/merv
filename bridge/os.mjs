@@ -215,6 +215,26 @@ async function within(roots, rootIndex, rel) {
 
 /* -------------------------------------------------------------------- the API */
 
+/** Result links from a DuckDuckGo HTML or Lite page; one block per result. */
+function ddgResults(html, linkClass, snippetClass) {
+  const results = []
+  const linkRe = new RegExp(`<a[^>]+class=["']${linkClass}["']`)
+  for (const block of html.split(new RegExp(`(?=<a[^>]+class=["']${linkClass}["'])`)).slice(1)) {
+    if (results.length >= 12) break
+    if (!linkRe.test(block)) continue
+    const a = /^<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block)
+    if (!a) continue
+    let href = a[1].replace(/&amp;/g, '&')
+    const uddg = /[?&]uddg=([^&]+)/.exec(href)
+    if (uddg) href = decodeURIComponent(uddg[1])
+    if (href.startsWith('//')) href = `https:${href}`
+    if (!/^https?:\/\//.test(href) || /duckduckgo\.com\/y\.js/.test(href)) continue
+    const sn = new RegExp(`class=["']${snippetClass}["'][^>]*>([\\s\\S]*?)<\\/(?:a|td)>`).exec(block)
+    results.push({ title: decodeEntities(a[2]), url: href, snippet: decodeEntities(sn?.[1] ?? '').trim(), image: null })
+  }
+  return results
+}
+
 export function makeOs({ home, roots, devices, vault, ai = null, ask = null, originOk = () => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
@@ -290,22 +310,24 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, ori
         results: (r.items ?? []).map((i) => ({ title: i.title, url: i.link, snippet: i.snippet ?? '', image: i.pagemap?.cse_thumbnail?.[0]?.src ?? null })),
       }
     }
-    const page = await fetchText(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, { timeoutMs: 12_000, maxBytes: 2 * 1024 * 1024 })
-    const results = []
-    // One block per result, so each snippet stays with its own title.
-    for (const block of page.text.split(/(?=<a[^>]+class="result__a")/).slice(1)) {
-      if (results.length >= 12) break
-      const a = /^<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block)
-      if (!a) continue
-      let href = a[1].replace(/&amp;/g, '&')
-      const uddg = /[?&]uddg=([^&]+)/.exec(href)
-      if (uddg) href = decodeURIComponent(uddg[1])
-      if (href.startsWith('//')) href = `https:${href}`
-      if (!/^https?:\/\//.test(href) || /duckduckgo\.com\/y\.js/.test(href)) continue
-      const sn = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/.exec(block)
-      results.push({ title: decodeEntities(a[2]), url: href, snippet: decodeEntities(sn?.[1] ?? ''), image: null })
+    // DuckDuckGo's HTML page answers 202 (its rate limit) after a few quick
+    // searches, which left MervWeb showing "upstream said 202" in place of
+    // results. Its Lite page is a separate endpoint and usually still answers,
+    // so it is the fallback; a second failure is the one that is reported.
+    let first
+    for (const [url, link, snip] of [
+      [`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, 'result__a', 'result__snippet'],
+      [`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, 'result-link', 'result-snippet'],
+    ]) {
+      try {
+        const page = await fetchText(url, { timeoutMs: 12_000, maxBytes: 2 * 1024 * 1024 })
+        const results = ddgResults(page.text, link, snip)
+        if (results.length || !first) return { source: 'DuckDuckGo', results }
+      } catch (err) {
+        first ??= err
+      }
     }
-    return { source: 'DuckDuckGo', results }
+    throw first
   }
 
   async function videos(q) {

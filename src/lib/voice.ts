@@ -79,8 +79,14 @@ const WAKE_DEBOUNCE = 1500
  * used to be silently discarded, so the wake word "just didn't work" with no
  * indication why. Better a rare false wake than a name that does not answer.
  */
-const WAKE =
-  /\b(?:hey|hi|hello|hallo|ok|okay|yo)?\s*(?:merv|merve|murv|mirv|merf|murf|murph|marv|merb|mervin|merv's|mervs)\b(?!'s)/i
+const NAME = /\b(?:hey|hi|hello|hallo|ok|okay|yo)?[\s,]*(?:merv|merve|murv|mirv|merf|murf|murph|marv|merb|mervin|mervyn|merv's|mervs)\b(?!'s)/i
+/**
+ * "Hey" and then something close to his name. Recognisers also hear "Hey
+ * Merv" as "hey Murphy", "hey nerve", "hey Mav" or "hey Merc"; those words
+ * are ordinary on their own, so they only count straight after a greeting.
+ */
+const GREETED = /\b(?:hey|hi|ok|okay)[\s,]+(?:murphy|nerve|nerf|merc|mav|mev|mer|myrrh|mirth|smurf|mervy|mervo|merv[a-z]*)\b/i
+const WAKE = { test: (t: string) => NAME.test(t) || GREETED.test(t), exec: (t: string) => NAME.exec(t) ?? GREETED.exec(t) }
 
 /** Everything after the wake phrase, which is usually the actual command. */
 function afterWake(text: string): string {
@@ -143,6 +149,17 @@ const TRAILS = /[,;:–—-]$/
  * is also least likely: the user has not yet heard enough to want to stop him.
  */
 const SELF_GUARD_MS = 350
+
+/**
+ * A phone: speaker and microphone a few centimetres apart, and the browser's
+ * recogniser gets little or no echo cancellation. Talking over him there is
+ * limited to the short override words ("stop", "wait"); anything longer
+ * while he speaks is taken to be him.
+ */
+const PHONE =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod|Android/.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
 
 /**
  * A quiet gap this long with a finished-looking sentence ends the turn.
@@ -298,12 +315,23 @@ const STOP = new Set(
  */
 function isEcho(heard: string, spoken: string): boolean {
   if (!spoken) return false
-  if (OVERRIDE.test(heard)) return false
 
   const all = norm(heard).split(' ').filter(Boolean)
   if (!all.length) return true
 
   const mine = new Set(norm(spoken).split(' '))
+
+  // "Stop", "wait", "no" must cut through, but only as what they are: a short
+  // interjection. This used to pass ANY transcript holding one of these words,
+  // and "no" and his own name turn up in half his sentences, so his answer
+  // came back through the microphone as a question ("there's no rain today")
+  // or woke him ("I'm MERV"). Now a long transcript is judged on its words,
+  // and "no" or his name only count when he did not just say them himself.
+  if (all.length <= 4 && OVERRIDE.test(heard)) {
+    const hits = norm(heard).match(new RegExp(OVERRIDE.source, 'gi')) ?? []
+    const his = (w: string) => /^(no|merv)$/i.test(w) && mine.has(w.toLowerCase())
+    if (hits.some((w) => !his(w))) return false
+  }
   const content = all.filter((w) => !STOP.has(w))
 
   // Nothing distinctive was said at all, so there is no strong evidence either
@@ -582,6 +610,12 @@ async function startSegmentVoice(
         return
       }
 
+      // On a phone, only a short "stop" or "wait" cuts him off (see PHONE).
+      if (h.mode() === 'guard' && PHONE && !(said.split(/\s+/).length <= 4 && OVERRIDE.test(said))) {
+        diag.selfGuarded++
+        drop('his own voice, through the phone speaker')
+        return
+      }
       // Talking over him, and it was not his own voice: now cut him off.
       if (h.mode() === 'guard') h.onSpeechStart()
 
@@ -715,6 +749,10 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let lastWake = 0
   let lastAlive = Date.now()
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
+  /** When the first words of the utterance in progress arrived. */
+  let heardFrom = 0
+  /** What he said while this utterance was being heard, and is saying now. */
+  const mineSince = () => `${spokenBetween(heardFrom || Date.now(), Date.now())} ${speakingNow()}`.trim()
 
   /** Same assembly rules as the premium path — a pause is not a full stop. */
   const assemble = makeAssembler({
@@ -742,14 +780,16 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     interim = ''
     started = false
     barged = false
+    heardFrom = 0
   }
 
   const emit = () => {
     const text = `${settled} ${interim}`.replace(/\s+/g, ' ').trim()
     const mode = h.mode()
+    const mine = mineSince()
     reset()
     if (!text || mode === 'deaf') return
-    if (isEcho(text, speakingNow())) {
+    if (isEcho(text, mine)) {
       drop('echo of his own voice')
       return
     }
@@ -798,7 +838,16 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     }
     const heard = `${settled}${fresh} ${interim}`.replace(/\s+/g, ' ').trim()
     if (!heard) return
-    if (isEcho(`${fresh} ${interim}`, speakingNow())) {
+    if (!heardFrom) heardFrom = Date.now() - 1500
+    const mine = mineSince()
+    if (isEcho(heard, mine)) {
+      // The whole utterance, not just this fragment: keeping the earlier
+      // pieces let his sentence arrive later as the user's.
+      settled = ''
+      interim = ''
+      return
+    }
+    if (isEcho(`${fresh} ${interim}`, mine)) {
       interim = ''
       return
     }
@@ -824,6 +873,10 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       if (mode === 'guard') {
         // An override word cuts through everything below it — "stop" has to
         // work on the first syllable or it is not a stop button.
+        if (PHONE && !(words <= 4 && OVERRIDE.test(full))) {
+          diag.selfGuarded++
+          return
+        }
         if (!OVERRIDE.test(full)) {
           // His own first syllable, same as the premium path. This engine has
           // no energy gate, so without the clock the only defence is the word

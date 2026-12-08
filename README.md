@@ -77,7 +77,7 @@ and show me what you find".
 
 | App | What it does | What it needs |
 |---|---|---|
-| **Terminal** | A shell on an enrolled computer, over MERV Core's SSH. Audited (who and when, never what is typed) | A computer enrolled with `--ssh`, and `merv-core actions on` |
+| **Terminal** | A shell on MERV Core itself, on a computer with the MERV app open, or on a computer enrolled for SSH. Audited (who and when, never what is typed) | `merv-core actions on`; on a MERV app computer, its tray menu → **Let MERV open a terminal here** (off by default); for SSH, a computer enrolled with `--ssh` |
 | **AI Vision** | Object and face detection on this device; ask MERV about the frame | Your press on TURN ON CAMERA. Nothing is sent until you ask |
 | **MervWeb** | A browser whose pages come through the bridge, scripts removed or sandboxed; search, reader mode, ask about the page | Nothing. Google Programmable Search with a key and engine id, DuckDuckGo otherwise |
 | **Files / Storage** | Browse, preview, edit, upload and download in MERV's workspace and `MERV_FILE_ROOTS`; disk use | Nothing |

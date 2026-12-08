@@ -16,7 +16,12 @@ type Desktop = {
   onWindowShown(fn: (shown: boolean) => void): void
   /** This computer, for the brain to act on (desktop/device.cjs). Null when
    *  app control is off. Missing on apps older than 0.1.23. */
-  deviceInfo?(): Promise<{ name: string; platform: string } | null>
+  deviceInfo?(): Promise<{ name: string; platform: string; terminal?: boolean } | null>
+  /** A shell on this computer, for the Terminal app (desktop/terminal.cjs). */
+  termOpen?(tid: string, cols: number, rows: number): void
+  termWrite?(tid: string, d: string): void
+  termClose?(tid: string): void
+  onTerm?(fn: (kind: 'data' | 'end', tid: string, text: string, code?: number) => void): void
   deviceOp?(op: string, args: Record<string, unknown>): Promise<{ text?: string; error?: string; data?: string; mimeType?: string }>
 }
 
