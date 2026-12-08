@@ -144,7 +144,7 @@ doctor() {
   if grep -q '^NoNewPrivileges=yes' /etc/systemd/system/merv-core.service 2>/dev/null; then echo "  ok  service hardened"; else echo "  !   the service file is the old one (merv-core units writes the new one)"; bad=1; fi
   port="$(grep -E '^MERV_BRIDGE_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 || true)"
   if beyond_loopback "${port:-8787}"; then echo "  !   the bridge is listening beyond loopback (port ${port:-8787})"; bad=1; else echo "  ok  bridge on loopback only"; fi
-  if command -v guacd >/dev/null 2>&1; then
+  if gateway_present; then
     if beyond_loopback 4822; then echo "  !   guacd is listening beyond loopback (merv-core desktop setup)"; bad=1; else echo "  ok  remote desktop gateway on loopback only"; fi
   fi
   if tailscale serve status --json 2>/dev/null | jq -e '(.AllowFunnel // {}) | to_entries | any(.value)' >/dev/null 2>&1; then
@@ -231,7 +231,11 @@ finish_update() {
   # Cores installed before remote management get its settings file.
   [ -f /etc/merv/network-management.json ] || as_root_mc network init >/dev/null || true
   # ... and the remote desktop gateway, once.
-  command -v guacd >/dev/null 2>&1 || desktop_gateway || echo "Could not install the remote desktop gateway; merv-core desktop setup to try again."
+  # Optional, and tried once a week at most, so an update stays quiet where it can't install.
+  if ! gateway_present && [ -z "$(find "$MERV_DATA/.gateway-tried" -mtime -7 2>/dev/null)" ]; then
+    as_user touch "$MERV_DATA/.gateway-tried" 2>/dev/null || true
+    desktop_gateway >/dev/null 2>&1 || echo "Remote desktop (optional) is not set up: merv-core desktop setup"
+  fi
   root systemctl restart merv-core
   healthy
 }
@@ -256,32 +260,57 @@ as_root_mc() {
 
 # Remote desktop goes through guacd (Apache Guacamole's proxy) on this
 # machine, listening on 127.0.0.1 only: MERV speaks to it, nothing else can.
+# The remote desktop gateway: Apache Guacamole's guacd, on 127.0.0.1:4822 only.
+# Present as the distribution's package, or as Apache's own container image.
+gateway_present() {
+  command -v guacd >/dev/null 2>&1 && return 0
+  command -v docker >/dev/null 2>&1 && root docker inspect merv-guacd >/dev/null 2>&1
+}
+
 desktop_gateway() {
-  local pkgs="guacd" p
-  for p in libguac-client-rdp0t64 libguac-client-rdp0; do
-    if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
-  done
-  for p in libguac-client-vnc0t64 libguac-client-vnc0; do
-    if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
-  done
-  # shellcheck disable=SC2086
-  root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
-  if root test -f /etc/default/guacd; then
-    root sed -i -e 's/^LISTEN_ADDRESS=.*/LISTEN_ADDRESS=127.0.0.1/' -e 's/^LISTEN_PORT=.*/LISTEN_PORT=4822/' /etc/default/guacd
-  else
-    printf 'LISTEN_ADDRESS=127.0.0.1\nLISTEN_PORT=4822\nDAEMON_ARGS=\n' | root tee /etc/default/guacd >/dev/null
+  # Not every release has the package (or the package list may simply be stale).
+  root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+  if apt-cache show guacd >/dev/null 2>&1; then
+    local pkgs="guacd" p
+    for p in libguac-client-rdp0t64 libguac-client-rdp0; do
+      if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
+    done
+    for p in libguac-client-vnc0t64 libguac-client-vnc0; do
+      if apt-cache show "$p" >/dev/null 2>&1; then pkgs="$pkgs $p"; break; fi
+    done
+    # shellcheck disable=SC2086
+    root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null || return 1
+    if root test -f /etc/default/guacd; then
+      root sed -i -e 's/^LISTEN_ADDRESS=.*/LISTEN_ADDRESS=127.0.0.1/' -e 's/^LISTEN_PORT=.*/LISTEN_PORT=4822/' /etc/default/guacd
+    else
+      printf 'LISTEN_ADDRESS=127.0.0.1\nLISTEN_PORT=4822\nDAEMON_ARGS=\n' | root tee /etc/default/guacd >/dev/null
+    fi
+    root systemctl enable -q guacd && root systemctl restart guacd
+    return
   fi
-  root systemctl enable -q guacd
-  root systemctl restart guacd
+  if command -v docker >/dev/null 2>&1; then
+    # Apache's official image, published on loopback only: nothing outside
+    # this machine can reach it.
+    root docker rm -f merv-guacd >/dev/null 2>&1 || true
+    root docker run -d --name merv-guacd --restart unless-stopped -p 127.0.0.1:4822:4822 guacamole/guacd >/dev/null || return 1
+    return
+  fi
+  echo "This system has no guacd package. For remote desktop (RDP/VNC viewing), install Docker (sudo apt install docker.io), then: merv-core desktop setup"
+  return 1
 }
 
 desktop() {
   case "${1:-check}" in
     setup) desktop_gateway && echo "Remote desktop gateway (guacd) installed, listening on 127.0.0.1:4822 only." ;;
     *)
-      if ! command -v guacd >/dev/null 2>&1; then
+      if ! gateway_present; then
         echo "The remote desktop gateway is not installed: merv-core desktop setup"
         return 1
+      fi
+      if ! command -v guacd >/dev/null 2>&1; then
+        echo "guacd (container merv-guacd): $(root docker inspect -f '{{.State.Status}}' merv-guacd 2>/dev/null), $(ss -Hltn 'sport = :4822' 2>/dev/null | awk '{print $4}' | paste -sd' ' -)"
+        echo "  RDP and VNC: built into the image"
+        return 0
       fi
       echo "guacd: $(systemctl is-active guacd 2>/dev/null || true), $(ss -Hltn 'sport = :4822' 2>/dev/null | awk '{print $4}' | paste -sd' ' -)"
       for p in rdp vnc; do
