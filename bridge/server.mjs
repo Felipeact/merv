@@ -42,12 +42,13 @@ import { visionServer } from './vision.mjs'
 import { makeTerminals } from './terminal.mjs'
 import { makeConnectors } from './connectors.mjs'
 import { dashServer, handleDash, lessons as LESSONS, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
+import { makeWebView } from './webview.mjs'
 import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
 import { readFunnel, readTailnet, readTailnetOwner } from './tailnet.mjs'
@@ -743,6 +744,18 @@ computer the user is at (or one they name), even though you run elsewhere:
   anything destructive.
 
 `
+/** This machine's IPv4 addresses on the home network: not Tailscale's, not Docker's. */
+function homeAddresses() {
+  const out = []
+  for (const [name, list] of Object.entries(networkInterfaces())) {
+    if (/^(lo|tailscale|docker|br-|veth|utun|zt)/.test(name)) continue
+    for (const a of list ?? []) {
+      if (a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) out.push(a.address)
+    }
+  }
+  return out
+}
+
 /** Chrome is driven only where it runs: not on MERV Core (see merv_chrome). */
 const chromeHere = () => !DISABLED.has('browser') && !(process.env.MERV_CORE === '1' && process.env.MERV_CHROME !== '1')
 
@@ -1280,7 +1293,9 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, ...(IS_CORE ? { core: true } : {}) }))
+    // A Core also says where it is on the home network, so the desktop app can
+    // say where it was last seen if it goes quiet (desktop/core-watch.cjs).
+    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, ...(IS_CORE ? { core: true, lan: homeAddresses() } : {}) }))
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -1699,6 +1714,13 @@ let askQueue = Promise.resolve()
  * still make sense. Gave up on at 55 seconds: a Shortcut waiting on a URL is
  * a person standing there with a phone to their ear.
  */
+// MervWeb's script-running view (bridge/webview.mjs): off unless merv-core
+// browser setup gave it a browser to talk to.
+const WEBVIEW = makeWebView({
+  endpoint: process.env.MERV_WEB_BROWSER?.trim() || null,
+  home: MERV_HOME,
+  log: (line) => console.log(line),
+})
 let handleOs = null
 function osHandler() {
   handleOs ??= makeOs({
@@ -1710,6 +1732,7 @@ function osHandler() {
     ask: answerText,
     connectors: CONNECTORS,
     lessons: LESSONS,
+    webview: WEBVIEW,
     writes: ALLOW_WRITES,
     audit: AUDIT,
     originOk: (req) => Boolean(req.headers.origin) && originAllowed(req.headers.origin),

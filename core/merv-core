@@ -23,6 +23,9 @@ info() {
   echo "  Service:       $(systemctl is-active merv-core 2>/dev/null || true)"
   echo "  Version:       $(git -C "$MERV_APP" rev-parse --short HEAD) ($MERV_BRANCH)"
   echo "  Actions:       $(grep -q '^MERV_ALLOW_WRITES=1' "$ENV_FILE" && echo on || echo off)"
+  echo "  On your LAN:   ssh ${MERV_USER}@$(hostname).local   ($(lan_addresses))"
+  if [ -f /var/run/reboot-required ]; then echo "  Restart:       needed for updates (merv-core reboot, when it suits you)"; fi
+  if [ -f /var/lib/merv/boot-note ]; then echo "  Note:          $(cat /var/lib/merv/boot-note)"; fi
   echo
   echo "  Phone app:     https://${name:-<tailscale name>}"
   echo "  Hello Merv:    https://${name:-<tailscale name>}/bridge/ask?format=json"
@@ -236,6 +239,13 @@ finish_update() {
     as_user touch "$MERV_DATA/.gateway-tried" 2>/dev/null || true
     desktop_gateway >/dev/null 2>&1 || echo "Remote desktop (optional) is not set up: merv-core desktop setup"
   fi
+  # The name on the home network and the safe boot: once, and again a month
+  # later where it could not be done then.
+  if [ -z "$(find "$MERV_DATA/.reachable-done" -mtime -30 2>/dev/null)" ]; then
+    as_user touch "$MERV_DATA/.reachable-done" 2>/dev/null || true
+    reach_name >/dev/null 2>&1 || echo "Could not set up the name on your network (merv-core reachable to try again)."
+    safe_boot >/dev/null 2>&1 || echo "Could not set up the safe boot (merv-core reachable to try again)."
+  fi
   root systemctl restart merv-core
   healthy
 }
@@ -343,6 +353,308 @@ lock_reset() {
   echo "Lock cleared. Reload MERV and it will ask for a code, your face and your voice again."
 }
 
+# ------------------------------------------------------------ staying reachable
+
+# This machine's addresses on the home network (not Tailscale's, not Docker's).
+lan_addresses() {
+  ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(tailscale|docker|br-|veth)/ {print $4}' | cut -d/ -f1 | paste -sd' ' - || true
+}
+
+# Its name on the home network: <hostname>.local answers from any PC or phone
+# there (Windows 10 and later, macOS, iOS, Android), wherever the router moves
+# its address. avahi publishes the name and nothing else: no services listed.
+reach_name() {
+  if ! command -v avahi-daemon >/dev/null 2>&1; then
+    root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq avahi-daemon >/dev/null 2>&1 || {
+      root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+      root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq avahi-daemon >/dev/null || return 1
+    }
+  fi
+  if root test -f /etc/avahi/avahi-daemon.conf; then
+    root sed -i -E \
+      -e 's/^#?[[:space:]]*publish-workstation=.*/publish-workstation=no/' \
+      -e 's/^#?[[:space:]]*disable-user-service-publishing=.*/disable-user-service-publishing=yes/' \
+      /etc/avahi/avahi-daemon.conf
+  fi
+  root rm -f /etc/avahi/services/ssh.service /etc/avahi/services/sftp-ssh.service
+  root systemctl enable -q avahi-daemon && root systemctl restart avahi-daemon
+}
+
+# A Core with no screen must never sit at a menu waiting for a key, and must
+# come back by itself from a kernel that does not boot.
+safe_boot() {
+  if root test -f /etc/default/grub; then
+    root mkdir -p /etc/default/grub.d
+    {
+      echo '# merv-core: never wait at the boot menu for a key; restart 10 s after a panic.'
+      echo 'GRUB_RECORDFAIL_TIMEOUT=10'
+      # shellcheck disable=SC2016
+      echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=10"'
+      # The default entry is the one merv-core reboot last confirmed booted,
+      # so a new kernel is tried once and the previous one is what comes back.
+      if grep -qE '^GRUB_DEFAULT=("?0"?)?$' /etc/default/grub; then echo 'GRUB_DEFAULT=saved'; fi
+    } | root tee /etc/default/grub.d/90-merv.cfg >/dev/null
+    if command -v update-grub >/dev/null 2>&1; then root update-grub >/dev/null 2>&1 || true; fi
+  fi
+  printf 'kernel.panic = 10\n' | root tee /etc/sysctl.d/60-merv.conf >/dev/null
+  root sysctl -q -p /etc/sysctl.d/60-merv.conf >/dev/null 2>&1 || true
+  # A frozen machine is restarted by the board's watchdog, where it has one.
+  if ls /dev/watchdog* >/dev/null 2>&1; then
+    root mkdir -p /etc/systemd/system.conf.d
+    printf '[Manager]\nRuntimeWatchdogSec=60s\nRebootWatchdogSec=5min\n' | root tee /etc/systemd/system.conf.d/60-merv-watchdog.conf >/dev/null
+  fi
+  # System updates never restart the machine on their own: merv-core reboot does, when you say.
+  root mkdir -p /etc/apt/apt.conf.d
+  printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' | root tee /etc/apt/apt.conf.d/52merv-no-auto-reboot >/dev/null
+  root tee /etc/systemd/system/merv-core-watch.service >/dev/null <<'UNIT'
+[Unit]
+Description=MERV Core: keep the network up, confirm a new kernel
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/merv-core watch
+UNIT
+  root tee /etc/systemd/system/merv-core-watch.timer >/dev/null <<'UNIT'
+[Unit]
+Description=MERV Core: check the network every two minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
+UNIT
+  root systemctl daemon-reload
+  root systemctl enable -q --now merv-core-watch.timer
+}
+
+# The GRUB menu id of the entry that boots this kernel version, or nothing.
+grub_entry_for() {
+  local ver="$1" cfg=/boot/grub/grub.cfg
+  root test -r "$cfg" || return 0
+  root awk -v ver="$ver" -v q="'" '
+    function idof(line,   s) {
+      s = line; if (!sub(/.*\$menuentry_id_option /, "", s)) return ""
+      s = substr(s, 2); return substr(s, 1, index(s, q) - 1)
+    }
+    /^submenu / { sub_id = idof($0) }
+    /^[[:space:]]*menuentry / && index($0, "Linux " ver q) && $0 !~ /recovery/ {
+      id = idof($0); if (id == "") next
+      print ((sub_id != "" && $0 ~ /^[[:space:]]/) ? sub_id ">" id : id); exit
+    }' "$cfg"
+}
+
+newest_kernel() { find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -1; }
+
+TRIAL=/var/lib/merv/trial-kernel
+
+# Restart the machine, when you say so. A new kernel boots once on trial; if
+# it does not come up with its network, the machine restarts into the kernel
+# it has now (merv-core watch decides, a few minutes after boot).
+reboot_core() {
+  local cur new cur_id new_id addr ok
+  cur="$(uname -r)"; new="$(newest_kernel)"
+  echo
+  if [ -f /var/run/reboot-required ]; then
+    echo "  A restart is needed for: $(sort -u /var/run/reboot-required.pkgs 2>/dev/null | paste -sd' ' - || echo 'system updates')"
+  else
+    echo "  No restart is needed right now."
+  fi
+  echo "  Running kernel $cur${new:+, newest installed $new}"
+  addr="$(lan_addresses)"
+  echo
+  if [ "${1:-}" != "--yes" ]; then
+    read -r -p "  Restart MERV Core now? [y/N] " ok
+    case "$ok" in y|Y|yes) ;; *) echo "  Not restarted."; return 0 ;; esac
+  fi
+  if [ -n "$new" ] && [ "$new" != "$cur" ]; then
+    cur_id="$(grub_entry_for "$cur")"; new_id="$(grub_entry_for "$new")"
+    if [ -n "$cur_id" ] && [ -n "$new_id" ] && grep -qs '^GRUB_DEFAULT=saved' /etc/default/grub.d/90-merv.cfg && command -v grub-reboot >/dev/null; then
+      if root grub-set-default "$cur_id" && root grub-reboot "$new_id"; then
+        root mkdir -p /var/lib/merv
+        printf '%s\n%s\n%s\n' "$new" "$new_id" "$cur" | root tee "$TRIAL" >/dev/null
+        echo "  Kernel $new boots once on trial; if it doesn't come up with its network, $cur comes back by itself."
+      fi
+    fi
+  fi
+  echo "  Back in a minute or two: ssh ${MERV_USER}@$(hostname).local${addr:+  (now $addr)}"
+  echo "  Not back after 5 minutes? Look at its screen; merv-core lastboot afterwards shows what went wrong."
+  sleep 2
+  root systemctl reboot
+}
+
+# Every two minutes (merv-core-watch.timer, as root): bring the network back
+# if it has dropped, and settle a kernel on trial.
+watch_core() {
+  local state=/run/merv-netwatch gw ok=0 n want want_id prev
+  gw="$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+  if [ -n "$(lan_addresses)" ] && [ -n "$gw" ] && ping -c1 -W3 "$gw" >/dev/null 2>&1; then ok=1; fi
+  if [ "$ok" = 1 ]; then
+    rm -f "$state"
+  else
+    n=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$state"
+    # Three misses in a row (six minutes): restart the network; then every third miss.
+    if [ $(( n % 3 )) = 0 ]; then
+      logger -t merv-core "network down for $(( n * 2 )) minutes; restarting it"
+      if systemctl is-active -q NetworkManager; then systemctl restart NetworkManager
+      elif systemctl is-active -q systemd-networkd; then systemctl restart systemd-networkd
+      fi
+      if command -v netplan >/dev/null 2>&1; then netplan apply 2>/dev/null || true; fi
+    fi
+  fi
+  [ -f "$TRIAL" ] || return 0
+  want="$(sed -n 1p "$TRIAL")"; want_id="$(sed -n 2p "$TRIAL")"; prev="$(sed -n 3p "$TRIAL")"
+  if [ "$(uname -r)" != "$want" ]; then
+    logger -t merv-core "kernel $want did not boot; running $prev"
+    echo "Kernel $want did not boot on $(date '+%F %R'); MERV Core went back to $prev." > /var/lib/merv/boot-note
+    rm -f "$TRIAL"
+  elif [ "$ok" = 1 ] && systemctl is-active -q merv-core; then
+    grub-set-default "$want_id" 2>/dev/null || true
+    logger -t merv-core "kernel $want booted fine; it is the default now"
+    rm -f "$TRIAL" /var/lib/merv/boot-note
+  elif [ "$(cut -d. -f1 /proc/uptime)" -gt 600 ]; then
+    # Ten minutes on the new kernel without network or MERV: back to the old one.
+    logger -t merv-core "kernel $want came up without its network; restarting into $prev"
+    echo "Kernel $want came up without its network on $(date '+%F %R'); MERV Core went back to $prev." > /var/lib/merv/boot-note
+    rm -f "$TRIAL"
+    systemctl reboot
+  fi
+}
+
+last_boot() {
+  echo
+  if [ -f /var/lib/merv/boot-note ]; then echo "  $(cat /var/lib/merv/boot-note)"; echo; fi
+  echo "  Recent boots (newest last):"
+  journalctl --list-boots --no-pager 2>/dev/null | tail -5 | sed 's/^/    /'
+  echo
+  echo "  Errors from the previous boot:"
+  root journalctl -b -1 -p err -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || echo "    (no record of the previous boot)"
+  echo
+}
+
+# ------------------------------------------------------------------- backups
+
+# MERV's memory, lessons, connectors, keys and settings, in one file sealed
+# with a passphrase (AES-256, PBKDF2). The secrets inside stay sealed with
+# MERV's own key too; the passphrase is what keeps that key private.
+read_passphrase() {
+  local p p2
+  read -r -s -p "  Passphrase for the backup (10 characters or more): " p; echo >&2
+  if [ "${#p}" -lt 10 ]; then echo "  Too short; nothing was done." >&2; return 1; fi
+  if [ "${1:-}" = "--twice" ]; then
+    read -r -s -p "  Again: " p2; echo >&2
+    if [ "$p" != "$p2" ]; then echo "  They don't match; nothing was done." >&2; return 1; fi
+  fi
+  printf '%s' "$p"
+}
+
+backup() {
+  local dest="${1:-$MERV_HOME_DIR/merv-backups}" file pass base
+  base="$(basename "$MERV_DATA")"
+  root mkdir -p "$dest"
+  file="$dest/merv-backup-$(hostname)-$(date +%Y%m%d-%H%M).merv"
+  pass="$(read_passphrase --twice)" || return 1
+  echo "  Writing $file ..."
+  if ! root tar -C "$(dirname "$MERV_DATA")" --exclude="$base/cache" --exclude="$base/browser-client" \
+        -czf - "$base" -C /etc --exclude=merv/install.conf merv 2>/dev/null |
+      openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass fd:3 3< <(printf '%s' "$pass") |
+      root sh -c 'umask 077; cat > "$1"' _ "$file"; then
+    root rm -f "$file"; echo "  The backup failed; nothing was kept."; return 1
+  fi
+  root chown "$MERV_USER": "$file" 2>/dev/null || true
+  echo "  Done ($(du -h "$file" | cut -f1)). Keep the passphrase safe: without it the file can't be opened."
+  echo "  To copy it to your PC, run this on the PC:"
+  echo "    scp ${MERV_USER}@$(hostname).local:$file ."
+  echo "  To put it back: merv-core restore FILE"
+}
+
+restore() {
+  local file="${1:-}" pass tmp base when ok
+  if [ ! -f "$file" ]; then echo "merv-core restore FILE (a .merv file from merv-core backup)"; return 1; fi
+  base="$(basename "$MERV_DATA")"
+  pass="$(read_passphrase)" || return 1
+  tmp="$(root mktemp -d)"
+  if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass fd:3 3< <(printf '%s' "$pass") < "$file" 2>/dev/null | root tar -C "$tmp" -xzf - 2>/dev/null; then
+    root rm -rf "$tmp"; echo "  Wrong passphrase, or the file is damaged. Nothing was changed."; return 1
+  fi
+  if ! root test -d "$tmp/$base"; then root rm -rf "$tmp"; echo "  That file holds no MERV data. Nothing was changed."; return 1; fi
+  read -r -p "  This replaces MERV's memory, keys and settings with the backup's. Continue? [y/N] " ok
+  case "$ok" in y|Y|yes) ;; *) root rm -rf "$tmp"; echo "  Nothing was changed."; return 0 ;; esac
+  when="$(date +%Y%m%d-%H%M%S)"
+  root systemctl stop merv-core
+  if root test -d "$MERV_DATA"; then root mv "$MERV_DATA" "$MERV_DATA.before-restore-$when"; fi
+  root cp -a "$tmp/$base" "$MERV_DATA"
+  if root test -d "$tmp/merv"; then
+    root mkdir -p "/etc/merv.before-restore-$when" && root cp -a /etc/merv/. "/etc/merv.before-restore-$when/"
+    root find "$tmp/merv" -maxdepth 1 -type f ! -name install.conf -exec cp -a {} /etc/merv/ \;
+  fi
+  root rm -rf "$tmp"
+  fix_permissions
+  root systemctl start merv-core
+  if healthy; then echo "  Restored. What was here before is in $MERV_DATA.before-restore-$when"
+  else echo "  Restored, but MERV Core did not come up (merv-core logs). The previous data is in $MERV_DATA.before-restore-$when"; return 1; fi
+}
+
+# -------------------------------------------------- the script-running browser
+
+# A real browser for MervWeb pages that need JavaScript; off unless set up.
+# Chromium runs in a container on a Docker network with no way out: every
+# request it makes is fetched by the bridge instead, which refuses private and
+# local addresses (bridge/webview.mjs). The container holds nothing of MERV's,
+# so a page that escapes Chromium finds an empty box with no network.
+BROWSER_VERSION=1.65.2
+BROWSER_NET=merv-browser
+BROWSER_IP=172.31.250.2
+
+set_env() {
+  if grep -q "^$1=" "$ENV_FILE"; then root sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; else echo "$1=$2" | root tee -a "$ENV_FILE" >/dev/null; fi
+}
+
+browser_setup() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "The browser runs in Docker: sudo apt install docker.io, then merv-core browser setup"; return 1
+  fi
+  echo "  Building the browser container (a few minutes the first time)..."
+  printf '%s\n' \
+    "FROM mcr.microsoft.com/playwright:v$BROWSER_VERSION-noble" \
+    "RUN npm install -g playwright@$BROWSER_VERSION && npm cache clean --force" \
+    "USER pwuser" \
+    'CMD ["playwright", "run-server", "--port", "3000", "--host", "0.0.0.0"]' |
+    root docker build -q -t "merv-browser:$BROWSER_VERSION" - >/dev/null || { echo "  The container did not build."; return 1; }
+  root docker network inspect "$BROWSER_NET" >/dev/null 2>&1 ||
+    root docker network create --internal --subnet 172.31.250.0/29 "$BROWSER_NET" >/dev/null
+  root docker rm -f merv-browser >/dev/null 2>&1 || true
+  root docker run -d --name merv-browser --restart unless-stopped --init \
+    --network "$BROWSER_NET" --ip "$BROWSER_IP" \
+    --memory 1500m --pids-limit 1024 --cap-drop ALL --security-opt no-new-privileges \
+    --shm-size 512m "merv-browser:$BROWSER_VERSION" >/dev/null || { echo "  The container did not start."; return 1; }
+  echo "  Installing the client MERV talks to it with..."
+  as_user npm install --silent --no-audit --no-fund --prefix "$MERV_DATA/browser-client" "playwright-core@$BROWSER_VERSION" >/dev/null || return 1
+  set_env MERV_WEB_BROWSER "ws://$BROWSER_IP:3000/"
+  root systemctl restart merv-core
+  echo "  Done. In MervWeb, the lightning button shows a page with its scripts running."
+}
+
+browser() {
+  case "${1:-check}" in
+    setup|on) browser_setup ;;
+    off|remove)
+      root sed -i '/^MERV_WEB_BROWSER=/d' "$ENV_FILE"
+      root docker rm -f merv-browser >/dev/null 2>&1 || true
+      root docker network rm "$BROWSER_NET" >/dev/null 2>&1 || true
+      root systemctl restart merv-core
+      echo "The script-running browser is off and removed (merv-core browser setup brings it back)." ;;
+    *)
+      if grep -q '^MERV_WEB_BROWSER=' "$ENV_FILE"; then
+        echo "Script-running browser: on (container $(root docker inspect -f '{{.State.Status}}' merv-browser 2>/dev/null || echo missing))"
+      else
+        echo "Script-running browser: off (merv-core browser setup turns it on)"
+      fi ;;
+  esac
+}
+
 case "${1:-help}" in
   info) info ;;
   status) systemctl status merv-core --no-pager ;;
@@ -379,6 +691,13 @@ case "${1:-help}" in
   ssh-key) as_user_mc ssh-key "${@:2}" ;;
   audit) as_user_mc audit "${2:-30}" ;;
   doctor) doctor "${2:-}" ;;
+  reachable) reach_name && safe_boot && echo "Done: ssh ${MERV_USER}@$(hostname).local reaches this Core on your network, and it boots by itself." ;;
+  reboot) reboot_core "${2:-}" ;;
+  watch) watch_core ;;
+  lastboot) last_boot ;;
+  backup) backup "${2:-}" ;;
+  restore) restore "${2:-}" ;;
+  browser) browser "${2:-check}" ;;
   units) write_units && root systemctl restart merv-core && echo "Service files written and MERV Core restarted." ;;
   network)
     case "${2:-check}" in
@@ -419,6 +738,15 @@ merv-core — MERV Core on this mini PC
   doctor [--fix]            check the Core's security setup (permissions, loopback only, Funnel
                             off, who may manage computers); --fix corrects file permissions
   settings        edit /etc/merv/core.env, then restart
+
+  Keeping it reachable:
+  reachable       find it by name on your network (NAME.local), and make it boot by itself
+                  (never waits at the boot menu; a new kernel is tried once, then kept)
+  reboot [--yes]  restart now; a new kernel boots on trial and the old one comes back if it fails
+  lastboot        what went wrong on the previous boot
+  backup [DIR]    MERV's memory, keys and settings in one passphrase-sealed file
+  restore FILE    put a backup back (what was there is kept aside)
+  browser [setup|off]  the script-running browser for MervWeb (off unless set up)
 HELP
     ;;
 esac

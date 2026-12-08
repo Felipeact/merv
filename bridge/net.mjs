@@ -170,10 +170,10 @@ export function vetTarget(raw) {
 }
 
 /** One hop. Resolves with the IncomingMessage once headers are in. */
-export function requestOnce(url, headers, timeoutMs) {
+export function requestOnce(url, headers, timeoutMs, { method = 'GET', body = null } = {}) {
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
-      method: 'GET',
+      method,
       headers,
       // The SSRF gate. Everything else here is plumbing.
       lookup: guardedLookup,
@@ -203,7 +203,7 @@ export function requestOnce(url, headers, timeoutMs) {
             : proxyError(502, 'upstream unreachable'),
       )
     })
-    req.end()
+    req.end(body ?? undefined)
   })
 }
 

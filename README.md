@@ -79,7 +79,7 @@ and show me what you find".
 |---|---|---|
 | **Terminal** | A shell on MERV Core itself, on a computer with the MERV app open, or on a computer enrolled for SSH. Audited (who and when, never what is typed) | `merv-core actions on`; on a MERV app computer, its tray menu → **Let MERV open a terminal here** (off by default); for SSH, a computer enrolled with `--ssh` |
 | **AI Vision** | Object and face detection on this device; ask MERV about the frame | Your press on TURN ON CAMERA. Nothing is sent until you ask |
-| **MervWeb** | A browser whose pages come through the bridge, scripts removed or sandboxed; search, reader mode, ask about the page | Nothing. Google Programmable Search with a key and engine id, DuckDuckGo otherwise |
+| **MervWeb** | A browser whose pages come through the bridge with their design kept and scripts removed; search (Google searches open here), reader mode, ask about the page. With `merv-core browser setup`, the ⚡ button runs a page's scripts in a sealed browser on the Core | Nothing. Google Programmable Search with a key and engine id; DuckDuckGo, then Bing, otherwise |
 | **Files / Storage** | Browse, preview, edit, upload and download in MERV's workspace and `MERV_FILE_ROOTS`; disk use | Nothing |
 | **Vault** | API keys (Gemini, OpenAI, OpenWeather, Google search, git sync URL…), encrypted with AES-256-GCM on the bridge. Write-only: never shown again | Nothing |
 | **Security / Monitor** | Lock, encryption, sessions, the audit log; live CPU, memory, disk, network | Nothing |
@@ -221,6 +221,15 @@ release on GitHub, where every push publishes a new numbered build.
 - The download is checked against the checksum published with it before it
   runs. Builds from source (`npm run desktop`) and Mac builds don't update
   themselves.
+
+### When MERV Core goes quiet
+
+Once the app has seen your MERV Core (as its terminal, or on your home network at
+`merv-core.local`), it checks on it every minute. Five minutes without an answer
+bring a notification with when and where it was last seen, and another when it's
+back. The tray shows the state; **Warn me when MERV Core stops answering** turns it
+off. See [core/README.md](core/README.md#keeping-it-reachable) for what the Core
+does to stay reachable.
 
 ### The lock
 

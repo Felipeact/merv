@@ -155,6 +155,9 @@ fi
 # bring them up to date too. Then the files' owners and modes, checked.
 /usr/local/bin/merv-core write-units
 /usr/local/bin/merv-core fix-permissions
+# Its name on your network (merv-core.local), and a boot that never waits at
+# a menu and falls back from a kernel that fails.
+/usr/local/bin/merv-core reachable || echo "Could not set up the name on your network; merv-core reachable to try again."
 sudo systemctl daemon-reload
 sudo systemctl enable --now merv-core-update.timer >/dev/null
 

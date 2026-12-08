@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, BookOpen, Bot, ExternalLink, Globe, Home, RotateCw, Search, Star, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, Bot, ExternalLink, Globe, Home, RotateCw, Search, Star, X, Zap } from 'lucide-react'
 import { BRIDGE_HTTP_URL } from '../../../../config'
 import { mono, raj } from '../../theme'
 import { os, type SearchResult } from '../api'
 import { useFavs } from '../registry'
 import { AskBox, Btn, Err, Markdown, Spin } from '../ui'
 import type { AppProps } from '../registry'
+import ScriptView from './ScriptView'
 
 type Entry = { kind: 'home' } | { kind: 'search'; q: string } | { kind: 'page'; url: string }
 
@@ -59,7 +60,9 @@ export default function WebApp({ arg, rev }: AppProps) {
   const [hist, setHist] = useState<Entry[]>([{ kind: 'home' }])
   const [at, setAt] = useState(0)
   const [input, setInput] = useState('')
-  const [mode, setMode] = useState<'live' | 'reader'>('live')
+  const [mode, setMode] = useState<'live' | 'reader' | 'script'>('live')
+  // The script-running view, where MERV Core has one (merv-core browser setup).
+  const [scriptOk, setScriptOk] = useState(false)
   const [title, setTitle] = useState('')
   const [loading, setLoading] = useState(false)
   const [results, setResults] = useState<{ source: string; results: SearchResult[] } | null>(null)
@@ -77,6 +80,12 @@ export default function WebApp({ arg, rev }: AppProps) {
     setHist((h) => [...h.slice(0, at + 1), e])
     setAt((n) => n + 1)
   }
+
+  useEffect(() => {
+    os.webview()
+      .then((s) => setScriptOk(s.enabled))
+      .catch(() => setScriptOk(false))
+  }, [])
 
   // Opened with an address or words (MERV, a link in an answer).
   useEffect(() => {
@@ -96,7 +105,8 @@ export default function WebApp({ arg, rev }: AppProps) {
         .then(setResults)
         .catch((e: Error) => setError(e.message))
         .finally(() => setLoading(false))
-    } else if (cur.kind === 'page') setLoading(true)
+    } else if (cur.kind === 'page') setLoading(mode !== 'script')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cur, reload])
 
   // The page asking to follow a link (the bridge's injected listener).
@@ -159,9 +169,23 @@ export default function WebApp({ arg, rev }: AppProps) {
         </label>
         {cur.kind === 'page' && (
           <>
-            <button type="button" className={mode === 'reader' ? 'on' : ''} onClick={() => setMode((m) => (m === 'live' ? 'reader' : 'live'))} title="Reader view" aria-label="Reader view">
+            <button type="button" className={mode === 'reader' ? 'on' : ''} onClick={() => setMode((m) => (m === 'reader' ? 'live' : 'reader'))} title="Reader view" aria-label="Reader view">
               <BookOpen size={14} />
             </button>
+            {scriptOk && (
+              <button
+                type="button"
+                className={mode === 'script' ? 'on' : ''}
+                onClick={() => {
+                  setLoading(false)
+                  setMode((m) => (m === 'script' ? 'live' : 'script'))
+                }}
+                title="Run the page's scripts (in the browser on MERV Core)"
+                aria-label="Run the page's scripts"
+              >
+                <Zap size={14} />
+              </button>
+            )}
             <button type="button" className={marked ? 'on' : ''} onClick={() => toggleBookmark({ url: cur.url, title: title || host(cur.url) })} aria-label="Save to favourites">
               <Star size={14} />
             </button>
@@ -220,7 +244,10 @@ export default function WebApp({ arg, rev }: AppProps) {
             {results && results.results.length === 0 && <p style={{ ...raj, opacity: 0.6 }}>Nothing found.</p>}
           </div>
         )}
-        {cur.kind === 'page' && (
+        {cur.kind === 'page' && mode === 'script' && (
+          <ScriptView key={`${cur.url}|${reload}`} url={cur.url} onUrl={setInput} onTitle={(t) => setTitle(t.slice(0, 120))} onError={setError} />
+        )}
+        {cur.kind === 'page' && mode !== 'script' && (
           <iframe
             key={`${cur.url}|${mode}|${reload}`}
             ref={frame}
@@ -257,7 +284,7 @@ export default function WebApp({ arg, rev }: AppProps) {
       {cur.kind === 'page' && (
         <div className="web-status" style={{ ...mono }}>
           <span>{title || host(cur.url)}</span>
-          <span>{mode === 'live' ? 'LIVE · SCRIPTS OFF' : 'READER'}</span>
+          <span>{mode === 'live' ? 'LIVE · SCRIPTS OFF' : mode === 'script' ? 'SCRIPTS ON · ON MERV CORE' : 'READER'}</span>
           <Btn tone="ghost" small onClick={() => window.open(cur.url, '_blank', 'noopener')} title="Open in your browser">
             <ExternalLink size={12} />
           </Btn>
