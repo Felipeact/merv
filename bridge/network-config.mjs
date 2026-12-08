@@ -125,8 +125,8 @@ export function validateConfig(raw) {
     } else {
       for (const m of managers) {
         const v = typeof m === 'string' ? m.trim().toLowerCase() : ''
-        if (v === '*' || /^[^\s@]+@[^\s@]+$/.test(v)) config.security.managers.push(v)
-        else problems.push(`security.managers: "${m}" is not a Tailscale login like name@example.com (or "*").`)
+        if (v === '*' || /^[^\s@]+@[^\s@]+$/.test(v) || /^vpn:[a-z0-9][a-z0-9-]{0,31}$/.test(v)) config.security.managers.push(v)
+        else problems.push(`security.managers: "${m}" is not a Tailscale login like name@example.com, a VPN device like vpn:phone, or "*".`)
       }
     }
   }

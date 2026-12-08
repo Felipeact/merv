@@ -30,6 +30,9 @@ const bridgeProxy: Record<string, ProxyOptions> = {
     configure: (proxy) => {
       const mark = (proxyReq: ClientRequest, req: IncomingMessage) => {
         proxyReq.removeHeader('x-merv-remote')
+        // Only Caddy, on the Core's own VPN, may name a VPN device, and it
+        // talks to the bridge directly; through here (Tailscale Serve) nobody can.
+        proxyReq.removeHeader('merv-vpn-peer')
         if (!isLoopbackName(req.headers.host)) proxyReq.setHeader('x-merv-remote', '1')
       }
       proxy.on('proxyReq', mark)

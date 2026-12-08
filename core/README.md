@@ -18,7 +18,8 @@ the desktop app on your PC (as a terminal, below) and, later, wearables.
 - A mini PC (an Intel N100/N150 class machine with 8–16 GB of RAM is plenty).
   The heavy thinking happens at Anthropic, and speech is handled on each device.
 - Ubuntu Server 24.04 LTS or Debian 12 on it, connected by cable if you can.
-- Your Claude subscription, and the Tailscale account your phone uses.
+- Your Claude subscription, and the Tailscale account your phone uses (or, without
+  Tailscale, a router you can forward one port on: [MERV's own VPN](#without-tailscale-mervs-own-vpn)).
 
 ## Install
 
@@ -105,6 +106,80 @@ The file is sealed with a passphrase you choose (AES-256, PBKDF2); secrets insid
 stay sealed with MERV's own key as well. Without the passphrase it can't be opened,
 so keep it somewhere safe. It goes to `~/merv-backups` unless you name a folder (a
 USB stick, say). To copy it to your PC, the command prints the `scp` line to run there.
+
+## Without Tailscale: MERV's own VPN
+
+MERV Core can run its own small VPN instead, so your PC and phone reach it at
+home and away with no Tailscale account. Two established tools do the work:
+
+- **WireGuard** on the Core. Each device gets its own key and a fixed address
+  (the Core is `10.77.0.1`, devices `10.77.0.2` onward). Devices send only MERV's
+  address through it; the rest of their traffic goes out as usual. On the VPN the
+  Core accepts only MERV's web ports: no SSH, remote desktop or anything else, and
+  nothing is passed on to the rest of your network.
+- **Caddy** gives MERV its HTTPS (the browser allows the microphone only on
+  HTTPS), listening on `10.77.0.1` only. Its certificate comes from Caddy's own
+  small certificate authority, which each device trusts once.
+
+The one thing open to the internet is WireGuard's UDP port, forwarded by your
+router. WireGuard doesn't answer anything without a key, so to the rest of the
+internet that port looks closed.
+
+### Setting it up
+
+1. **A name for your home.** Your public IP address usually changes, so devices
+   away from home find it by a dynamic DNS name. Most routers offer one free
+   (under DDNS: the router maker's own, or e.g. DuckDNS). A fixed public IP also works.
+2. **On the Core:**
+   ```
+   merv-core vpn setup --endpoint myhome.example.net
+   ```
+   It installs WireGuard and Caddy, makes the keys, sets MERV Core to the VPN
+   (`MERV_CORE_MODE=vpn` in `/etc/merv/core.env`) and restarts it.
+   A new install can do this from the start, skipping Tailscale:
+   `MERV_VPN_ENDPOINT=myhome.example.net bash merv-install.sh`.
+3. **On the router:** forward **UDP port 51820** to the Core (`merv-core info`
+   shows its address), usually under Port forwarding or Virtual server. Only that one port.
+4. **Each device:** `merv-core vpn add phone` (or `office-pc`, …). It shows the
+   device's config once, as a QR code and as text. Its key is kept nowhere, so
+   if you lose it, remove the device and add it again.
+   - Phone: install the WireGuard app, **+ › Create from QR code**, and scan.
+   - PC: install WireGuard, **Add Tunnel › Add empty tunnel**, and paste the text in.
+5. **Trust MERV's certificate once on each device.** With the VPN on, open
+   `http://10.77.0.1/merv-ca.crt`:
+   - iPhone: Allow, then Settings › **Profile Downloaded** › Install; then
+     Settings › General › About › **Certificate Trust Settings**, and turn on
+     "Caddy Local Authority".
+   - Windows: open the file › **Install Certificate** › Current User › Place all
+     certificates in: **Trusted Root Certification Authorities**.
+
+   It signs only `https://10.77.0.1`; it can't vouch for any other site.
+6. Open **https://10.77.0.1**. In the desktop app, set the MERV Core address to
+   `https://10.77.0.1`.
+
+```
+merv-core vpn add NAME [--manager]   a new device (--manager: it may manage computers)
+merv-core vpn remove NAME            its key stops working at once
+merv-core vpn list                   the devices, and when each was last seen
+merv-core vpn check                  why a device can't connect
+```
+
+**Who may manage computers.** VPN devices are named `vpn:NAME`. None may manage
+computers until `security.managers` names it: `merv-core vpn add NAME --manager`
+adds it, and `merv-core vpn remove` takes it out again. Unlike Tailscale, the VPN
+has no account to tell you apart from a guest, so nobody is a manager by default.
+
+**If it won't connect from away (CGNAT).** Some internet providers share one public
+address among many customers (carrier-grade NAT). Then nothing can be forwarded
+to your home, and no VPN of this kind can reach it. `merv-core vpn check` explains
+how to tell. If that's you, ask your provider for a public IPv4 address (often
+free, sometimes called "turning off CGNAT"), or use a VPN that relays: Tailscale
+on the Core and your phone only.
+
+`merv-core doctor` checks the VPN as well: WireGuard and Caddy up, Caddy on
+`10.77.0.1` only, the firewall rules in place, and the key private. `merv-core
+backup` includes the VPN's key and Caddy's certificate authority, so devices keep
+working and trusting the Core after a restore.
 
 ## Pages that need JavaScript
 
@@ -214,6 +289,7 @@ Being on your tailnet lets a device reach MERV. It does not let it manage your c
 - By default, the Tailscale user the Core is signed in as: your own phone and PCs.
 - If you set `security.managers` in the network settings, the logins listed there instead (`"name@example.com"`). `"*"` means anyone on the tailnet who has a Tailscale user.
 - A device with no Tailscale user, such as a tagged server, is always refused.
+- On [MERV's own VPN](#without-tailscale-mervs-own-vpn), a device is `vpn:NAME`, and only those listed in `security.managers` (`merv-core vpn add NAME --manager`). There is no default: the Tailscale user doesn't count for VPN devices.
 - Commands run on the Core itself always count as the administrator.
 
 Each refusal goes in the audit log. A live-view ticket only works for the person who asked for it, for one minute, once.
@@ -240,6 +316,8 @@ The page and `merv-core doctor` say which one, and how to fix it.
 | File | Owner and mode | Why |
 |---|---|---|
 | `/etc/merv/computers.json`, `known_hosts`, `network-management.json` | root, 644 | MERV can read them but not change them, so he can't enroll a computer or trust a new key himself. If MERV could write one, he ignores it: no computer counts as enrolled, and no pinned key is trusted. |
+| `/etc/merv/vpn-peers.json` | root, 644 | which VPN address is which device. If MERV could write it, he ignores it and recognises no VPN device. |
+| `/etc/wireguard/merv0.key`, `merv0.conf` | root, 600 | the VPN's own key |
 | `/etc/merv/desktop-secrets.json` | root, group of the service, 640 | the encrypted passwords. If other users can read it, MERV won't use it. |
 | `~/.merv/secret.key`, `~/.merv/ssh/id_ed25519`, `~/.merv/audit.log` | the service user, 600 | only MERV reads them |
 

@@ -47,7 +47,7 @@ import { makeTerminals } from './terminal.mjs'
 import { makeConnectors } from './connectors.mjs'
 import { dashServer, handleDash, lessons as LESSONS, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
@@ -57,10 +57,10 @@ import { runChecks } from './checks.mjs'
 import { devicesServer, makeDevices } from './devices.mjs'
 import { readFunnel, readTailnet, readTailnetOwner } from './tailnet.mjs'
 import { loadConfig as loadNetworkConfig, NETWORK_CONFIG_PATH } from './network-config.mjs'
-import { PATHS as DEVICE_PATHS, credentialProblems, makeAudit, makeSessions } from './device-security.mjs'
+import { PATHS as DEVICE_PATHS, credentialProblems, fileProblem, makeAudit, makeSessions } from './device-security.mjs'
 import { SECRET_PATHS } from './desktop-secrets.mjs'
 import { makeOs, makeVault } from './os.mjs'
-import { makeNetworkGuard, principalOf } from './network-auth.mjs'
+import { makeNetworkGuard, makeVpnPeers, principalOf } from './network-auth.mjs'
 import { closeStaleMasters } from './remote-access.mjs'
 import { makeNetwork } from './remote-inventory.mjs'
 import { makeRemoteAccess } from './remote-access.mjs'
@@ -372,7 +372,15 @@ const NET_GUARD = makeNetworkGuard({
   guacdHost: process.env.MERV_GUACD_HOST?.trim() || '127.0.0.1',
   audit: AUDIT,
 })
-const principal = (req) => principalOf(req, { tailnetOrigins: EXTRA_ORIGINS })
+// The Core's own WireGuard devices, when it runs without Tailscale (merv-core vpn).
+const VPN_PEERS = makeVpnPeers({
+  path: DEVICE_PATHS.vpnPeers,
+  read: (p) => readFileSync(p, 'utf8'),
+  mtime: (p) => statSync(p).mtimeMs,
+  checkFile: fileProblem,
+  warn: (m) => console.warn(`[merv] ${m}`),
+})
+const principal = (req) => principalOf(req, { tailnetOrigins: EXTRA_ORIGINS, vpnPeers: VPN_PEERS })
 const netAuthFor = (req) => {
   const p = principal(req)
   let decided = null

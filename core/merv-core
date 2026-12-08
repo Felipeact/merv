@@ -17,7 +17,8 @@ root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
 info() {
   local name token
-  name="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+  if vpn_mode; then name="$VPN_CORE"
+  else name="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"; fi
   token="$(root cat "$MERV_HOME_DIR/.merv/ask-token" 2>/dev/null || echo '(starts with the service)')"
   echo
   echo "  Service:       $(systemctl is-active merv-core 2>/dev/null || true)"
@@ -146,13 +147,16 @@ fix_permissions() {
   local group f
   group="$(id -gn "$MERV_USER")"
   root mkdir -p /etc/merv
-  for f in /etc/merv/computers.json /etc/merv/known_hosts /etc/merv/network-management.json /etc/merv/install.conf /etc/merv/core.env; do
+  for f in /etc/merv/computers.json /etc/merv/known_hosts /etc/merv/network-management.json /etc/merv/install.conf /etc/merv/core.env /etc/merv/vpn-peers.json /etc/merv/vpn.env; do
     if root test -e "$f"; then root chown root:root "$f"; root chmod 0644 "$f"; fi
   done
   if root test -e /etc/merv/desktop-secrets.json; then
     root chown "root:$group" /etc/merv/desktop-secrets.json
     root chmod 0640 /etc/merv/desktop-secrets.json
   fi
+  for f in "$VPN_KEY" "$VPN_CONF"; do
+    if root test -e "$f"; then root chown root:root "$f"; root chmod 0600 "$f"; fi
+  done
   if root test -d "$MERV_DATA"; then
     root chown -R "$MERV_USER:$group" "$MERV_DATA"
     root chmod 0700 "$MERV_DATA"
@@ -188,6 +192,7 @@ doctor() {
   if tailscale serve status --json 2>/dev/null | jq -e '(.AllowFunnel // {}) | to_entries | any(.value)' >/dev/null 2>&1; then
     echo "  !   Tailscale Funnel is ON: MERV is on the public internet. Turn it off: tailscale funnel reset"; bad=1
   else echo "  ok  Tailscale Funnel off (shared on your tailnet only)"; fi
+  if vpn_mode; then vpn_health || bad=1; fi
   as_user_mc doctor || bad=1
   echo
   if [ "$bad" = 0 ]; then echo "Everything checks out."; else echo "Fix what is marked ! (merv-core doctor --fix sorts out permissions)."; fi
@@ -206,9 +211,9 @@ build() {
 
 # Up and answering on its own port, within a minute and a half.
 healthy() {
-  local port i
+  local port _
   port="$(grep -E '^MERV_BRIDGE_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 || true)"
-  for i in $(seq 1 45); do
+  for _ in $(seq 1 45); do
     sleep 2
     systemctl is-active -q merv-core || continue
     node -e "fetch('http://127.0.0.1:${port:-8787}/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" && return 0
@@ -638,6 +643,352 @@ last_boot() {
   echo
 }
 
+# ------------------------------------------------------- without Tailscale
+
+# The Core's own VPN, for reaching it from your phone and PCs, at home and
+# away, with no Tailscale. WireGuard on this machine (merv0, 10.77.0.0/24, the
+# Core at 10.77.0.1) and Caddy giving it HTTPS there with a certificate from
+# its own small authority, which each device trusts once. The only thing open
+# to the internet is WireGuard's UDP port, forwarded on the router, and
+# WireGuard answers nothing without a key. Devices route only 10.77.0.1
+# through it, and on merv0 this machine accepts only Caddy's ports: no SSH,
+# RDP or VNC, and nothing passed on to the rest of the network.
+# Caddy sends the bridge's requests straight to it with the device's VPN
+# address (Merv-Vpn-Peer); /etc/merv/vpn-peers.json says which device that is.
+VPN_IF=merv0
+VPN_CORE=10.77.0.1
+VPN_CONF=/etc/wireguard/merv0.conf
+VPN_KEY=/etc/wireguard/merv0.key
+VPN_PEERS=/etc/merv/vpn-peers.json
+VPN_ENV=/etc/merv/vpn.env
+VPN_SITE=/etc/caddy/merv.caddy
+VPN_CA=/var/lib/merv/ca/merv-ca.crt
+CADDY_CA_DIR=/var/lib/caddy/.local/share/caddy/pki/authorities/local
+NET_SETTINGS=/etc/merv/network-management.json
+
+env_val() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2 || true; }
+vpn_port() { local p; p="$(grep -E '^MERV_VPN_PORT=[0-9]+$' "$VPN_ENV" 2>/dev/null | cut -d= -f2)" || true; echo "${p:-51820}"; }
+vpn_mode() { grep -q '^MERV_CORE_MODE=vpn' "$ENV_FILE" 2>/dev/null; }
+vpn_peers() { root cat "$VPN_PEERS" 2>/dev/null || echo '{"peers":[]}'; }
+
+# The first free device address, 10.77.0.2 to .254.
+vpn_next_address() {
+  vpn_peers | jq -r '[.peers[].address] as $used | first(range(2; 255) | "10.77.0.\(.)" | select(. as $a | $used | index($a) | not)) // empty'
+}
+
+# merv0.conf, from the server key and vpn-peers.json: the peers file is the list.
+vpn_conf() {
+  local key="$1"
+  cat <<EOF
+# Written by merv-core vpn; changes here are lost. merv-core vpn add|remove.
+[Interface]
+Address = $VPN_CORE/24
+ListenPort = $(vpn_port)
+PrivateKey = $key
+# On merv0 only Caddy's ports (443, and 80 for the certificate), and nothing
+# passed on: a device on this VPN reaches MERV and nothing else.
+PostUp = iptables -N merv-vpn; iptables -F merv-vpn; iptables -A merv-vpn -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; iptables -A merv-vpn -p tcp -m multiport --dports 80,443 -j ACCEPT; iptables -A merv-vpn -p icmp -j ACCEPT; iptables -A merv-vpn -j DROP; iptables -I INPUT 1 -i %i -j merv-vpn; iptables -I FORWARD 1 -i %i -j DROP; iptables -I FORWARD 1 -o %i -j DROP
+PostDown = iptables -D INPUT -i %i -j merv-vpn; iptables -D FORWARD -i %i -j DROP; iptables -D FORWARD -o %i -j DROP; iptables -F merv-vpn; iptables -X merv-vpn
+EOF
+  vpn_peers | jq -r '.peers[] | "\n[Peer]\n# \(.name)\nPublicKey = \(.publicKey)\nAllowedIPs = \(.address)/32"'
+}
+
+# Caddy, on the VPN address only. /bridge goes straight to the bridge, named
+# by its VPN address; the rest to the page's server, which drops that header.
+vpn_caddyfile() {
+  local bridge core
+  bridge="$(env_val MERV_BRIDGE_PORT)"; core="$(env_val MERV_CORE_PORT)"
+  cat <<EOF
+# Written by merv-core vpn setup; changes here are lost.
+https://$VPN_CORE {
+	bind $VPN_CORE
+	tls internal
+	@bridge path /bridge /bridge/*
+	handle @bridge {
+		uri strip_prefix /bridge
+		reverse_proxy 127.0.0.1:${bridge:-8787} {
+			header_up Host 127.0.0.1:${bridge:-8787}
+			header_up -Tailscale-User-Login
+			header_up -Tailscale-User-Name
+			header_up -Tailscale-User-Profile-Pic
+			header_up X-Merv-Remote 1
+			header_up Merv-Vpn-Peer {remote_host}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:${core:-4173} {
+			header_up -Tailscale-User-Login
+			header_up -Tailscale-User-Name
+			header_up -Tailscale-User-Profile-Pic
+			header_up -Merv-Vpn-Peer
+		}
+	}
+}
+
+# The certificate authority's own certificate, for devices to trust once
+# (the public half only: it lets nobody sign anything).
+http://$VPN_CORE {
+	bind $VPN_CORE
+	handle /merv-ca.crt {
+		root * $(dirname "$VPN_CA")
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+	respond "Install https://$VPN_CORE's certificate: http://$VPN_CORE/merv-ca.crt" 404
+}
+EOF
+}
+
+# vpn-peers.json with NAME added (or replaced) or, with no address, removed.
+vpn_peers_put() {
+  local name="$1" address="${2:-}" pub="${3:-}" by="${4:-}"
+  if [ -z "$address" ]; then
+    vpn_peers | jq --arg n "$name" '{peers: [.peers[] | select(.name != $n)]}'
+  else
+    vpn_peers | jq --arg n "$name" --arg a "$address" --arg k "$pub" --arg b "$by" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{peers: ([.peers[] | select(.name != $n)] + [{name: $n, address: $a, publicKey: $k, addedBy: $b, addedAt: $t}])}'
+  fi
+}
+
+# security.managers with vpn:NAME added (add) or taken out (remove).
+vpn_manager() {
+  local op="$1" name="$2"
+  { root cat "$NET_SETTINGS" 2>/dev/null || echo '{}'; } |
+    jq --arg m "vpn:$name" --arg op "$op" '.security //= {} | .security.managers = ([(.security.managers // [])[] | select(. != $m)] + (if $op == "add" then [$m] else [] end))'
+}
+
+# The interface's config rewritten and, if it is up, applied without dropping anyone.
+vpn_apply() {
+  local key
+  key="$(root cat "$VPN_KEY")" || return 1
+  vpn_conf "$key" | write_root "$VPN_CONF" 0600 || return 1
+  if root wg show "$VPN_IF" >/dev/null 2>&1; then
+    root bash -c 'wg syncconf "$1" <(wg-quick strip "$1")' _ "$VPN_IF"
+  fi
+}
+
+vpn_endpoint() { grep -E '^MERV_VPN_ENDPOINT=' "$VPN_ENV" 2>/dev/null | cut -d= -f2 || true; }
+
+vpn_setup() {
+  local endpoint="" port=51820
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --endpoint) endpoint="${2:-}"; shift 2 ;;
+      --port) port="${2:-}"; shift 2 ;;
+      *) echo "merv-core vpn setup --endpoint NAME [--port N]" >&2; return 1 ;;
+    esac
+  done
+  endpoint="${endpoint:-$(vpn_endpoint)}"
+  if ! [[ "$endpoint" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$ ]]; then
+    cat >&2 <<'EOF'
+merv-core vpn setup --endpoint NAME [--port N]
+
+  NAME is how your devices find your home from outside: your router's dynamic
+  DNS name (most routers offer one free, e.g. myhome.duckdns.org or the
+  router maker's own), or your public IP address if it never changes.
+EOF
+    return 1
+  fi
+  if ! [[ "$port" =~ ^[0-9]{2,5}$ ]] || [ "$port" -gt 65535 ]; then echo "--port must be a port number." >&2; return 1; fi
+  root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+  if ! apt-cache show caddy >/dev/null 2>&1; then
+    echo "This system's package list has no caddy. Add Caddy's own package repository (https://caddyserver.com/docs/install#debian-ubuntu-raspbian), then run this again." >&2
+    return 1
+  fi
+  root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools caddy qrencode iptables >/dev/null ||
+    { echo "Could not install WireGuard and Caddy (apt-get install wireguard-tools caddy qrencode iptables)." >&2; return 1; }
+  root install -d -m 0700 /etc/wireguard
+  if ! root test -s "$VPN_KEY"; then root sh -c 'umask 077; wg genkey > "$1"' _ "$VPN_KEY"; fi
+  printf 'MERV_VPN_ENDPOINT=%s\nMERV_VPN_PORT=%s\n' "$endpoint" "$port" | write_root "$VPN_ENV" 0644
+  if ! root test -e "$VPN_PEERS"; then echo '{"peers":[]}' | write_root "$VPN_PEERS" 0644; fi
+  vpn_apply || return 1
+  root install -d -m 0755 "$(dirname "$VPN_CA")"
+  vpn_caddyfile | write_root "$VPN_SITE" 0644
+  # Caddy's stock file serves a welcome page on every address; replaced. Anyone
+  # else's Caddyfile is kept, with MERV's site imported into it.
+  if ! root grep -qs "import $VPN_SITE" /etc/caddy/Caddyfile; then
+    if ! root test -s /etc/caddy/Caddyfile || root grep -qs '/usr/share/caddy' /etc/caddy/Caddyfile; then
+      printf '{\n\tauto_https disable_redirects\n\tskip_install_trust\n}\n\nimport %s\n' "$VPN_SITE" | write_root /etc/caddy/Caddyfile 0644
+    else
+      printf '\nimport %s\n' "$VPN_SITE" | root tee -a /etc/caddy/Caddyfile >/dev/null
+    fi
+  fi
+  # Caddy listens on 10.77.0.1, which exists once merv0 is up.
+  root install -d /etc/systemd/system/caddy.service.d
+  printf '[Unit]\nWants=wg-quick@%s.service\nAfter=wg-quick@%s.service\n' "$VPN_IF" "$VPN_IF" | write_root /etc/systemd/system/caddy.service.d/merv.conf 0644
+  root systemctl daemon-reload
+  root systemctl enable -q "wg-quick@$VPN_IF" caddy
+  if ! { root systemctl restart "wg-quick@$VPN_IF" && root systemctl restart caddy; }; then
+    echo "WireGuard or Caddy did not start: journalctl -u wg-quick@$VPN_IF -u caddy" >&2; return 1
+  fi
+  vpn_copy_ca
+  set_env MERV_CORE_MODE vpn
+  root systemctl restart merv-core
+  echo
+  echo "  MERV's VPN is up: https://$VPN_CORE once a device is connected to it."
+  echo
+  echo "  One thing to do on your router: forward UDP port $port to this machine"
+  echo "  ($(lan_addresses)), usually under Port forwarding or Virtual server. Only"
+  echo "  that one UDP port; WireGuard answers nothing that has no key."
+  echo
+  echo "  Then add each device:  merv-core vpn add phone   (merv-core vpn check if it won't connect)"
+}
+
+# Caddy makes its authority on first start; a copy where devices can fetch it.
+vpn_copy_ca() {
+  local _
+  for _ in $(seq 1 20); do
+    root test -s "$CADDY_CA_DIR/root.crt" && break
+    sleep 1
+  done
+  if root test -s "$CADDY_CA_DIR/root.crt"; then
+    root install -m 0644 "$CADDY_CA_DIR/root.crt" "$VPN_CA"
+  else
+    echo "  (Caddy has not made its certificate yet; merv-core vpn check fetches it later.)"
+  fi
+}
+
+vpn_add() {
+  local name="${1:-}" manager="" address priv pub server endpoint conf
+  [ "${2:-}" = "--manager" ] && manager=1
+  name="${name,,}"
+  if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then echo "merv-core vpn add NAME [--manager]   (NAME like phone or office-pc)" >&2; return 1; fi
+  if ! root test -s "$VPN_KEY"; then echo "Set the VPN up first: merv-core vpn setup --endpoint NAME" >&2; return 1; fi
+  if vpn_peers | jq -e --arg n "$name" 'any(.peers[]; .name == $n)' >/dev/null; then
+    echo "There is already a device called $name (merv-core vpn remove $name first to replace it)." >&2; return 1
+  fi
+  address="$(vpn_next_address)"
+  [ -n "$address" ] || { echo "The VPN is full (253 devices)." >&2; return 1; }
+  # The device's key is made here, shown once below, and kept nowhere.
+  priv="$(wg genkey)"
+  pub="$(printf '%s' "$priv" | wg pubkey)"
+  server="$(root cat "$VPN_KEY" | wg pubkey)"
+  endpoint="$(vpn_endpoint)"
+  vpn_peers_put "$name" "$address" "$pub" "$(by_whom)" | write_root "$VPN_PEERS" 0644 || return 1
+  vpn_apply || return 1
+  if [ -n "$manager" ]; then
+    vpn_manager add "$name" | write_root "$NET_SETTINGS" 0644 && root systemctl restart merv-core
+  fi
+  logger -t merv-core "VPN device $name ($address) added by $(by_whom)${manager:+, may manage computers}" 2>/dev/null || true
+  conf="[Interface]
+PrivateKey = $priv
+Address = $address/32
+
+[Peer]
+PublicKey = $server
+Endpoint = $endpoint:$(vpn_port)
+AllowedIPs = $VPN_CORE/32
+PersistentKeepalive = 25"
+  echo
+  echo "  $name is $address on MERV's VPN. This is shown once: its key is kept nowhere."
+  echo
+  echo "  Phone: in the WireGuard app, + > Create from QR code, and scan:"
+  echo
+  qrencode -t ansiutf8 -m 2 "$conf" | sed 's/^/  /'
+  echo
+  echo "  PC: in WireGuard, Add Tunnel > Add empty tunnel, and replace what it shows with:"
+  echo
+  printf '%s\n' "$conf" | sed 's/^/    /'
+  priv=""; conf=""
+  echo
+  echo "  Then trust MERV's certificate once on that device (it signs only https://$VPN_CORE)."
+  echo "  With the VPN on, open http://$VPN_CORE/merv-ca.crt on it:"
+  echo "    iPhone: Allow, then Settings > Profile Downloaded > Install; then Settings > General >"
+  echo "            About > Certificate Trust Settings, and turn on MERV's (\"Caddy Local Authority\")."
+  echo "    Windows: open the file > Install Certificate > Current User > Place in: Trusted Root"
+  echo "             Certification Authorities."
+  echo "  Then open https://$VPN_CORE (the desktop app: MERV Core address https://$VPN_CORE)."
+  if [ -n "$manager" ]; then echo "  $name may manage computers (security.managers has vpn:$name)."; fi
+  echo
+}
+
+vpn_remove() {
+  local name="${1:-}"
+  name="${name,,}"
+  if ! vpn_peers | jq -e --arg n "$name" 'any(.peers[]; .name == $n)' >/dev/null; then echo "No VPN device is called ${name:-that} (merv-core vpn list)." >&2; return 1; fi
+  vpn_peers_put "$name" | write_root "$VPN_PEERS" 0644 || return 1
+  vpn_apply || return 1
+  if root grep -qs "\"vpn:$name\"" "$NET_SETTINGS"; then
+    vpn_manager remove "$name" | write_root "$NET_SETTINGS" 0644 && root systemctl restart merv-core
+  fi
+  logger -t merv-core "VPN device $name removed by $(by_whom)" 2>/dev/null || true
+  echo "Removed $name: its key no longer opens MERV's VPN."
+}
+
+vpn_list() {
+  local hs
+  hs="$(root wg show "$VPN_IF" latest-handshakes 2>/dev/null || true)"
+  vpn_peers | jq -r --arg hs "$hs" --arg now "$(date +%s)" --slurpfile s <(root cat "$NET_SETTINGS" 2>/dev/null || echo '{}') '
+    ($hs | split("\n") | map(split("\t") | select(length == 2) | {(.[0]): (.[1] | tonumber)}) | add // {}) as $h
+    | ($s[0].security.managers // []) as $m
+    | if (.peers | length) == 0 then "No devices yet: merv-core vpn add NAME" else
+      .peers[] | .name as $n | "  \($n)\t\(.address)\t" + (($h[.publicKey] // 0) as $t | if $t == 0 then "never connected" else "last seen \((($now | tonumber) - $t) / 60 | floor) min ago" end)
+        + (if any($m[]; . == "vpn:" + $n) then "\tmay manage computers" else "" end) end'
+}
+
+# Caddy listening anywhere but the VPN address (or its own loopback admin port)?
+caddy_beyond_vpn() {
+  root ss -Hltnp 2>/dev/null | awk '/"caddy"/ {print $4}' | grep -vqE "^(${VPN_CORE//./\\.}:|127\.0\.0\.1:2019$|\[::1\]:2019$)"
+}
+
+# For doctor and check. Prints its lines; fails when something is wrong.
+vpn_health() {
+  local bad=0
+  if systemctl is-active -q "wg-quick@$VPN_IF"; then echo "  ok  MERV's VPN (WireGuard $VPN_IF) up"; else echo "  !   MERV's VPN is down (journalctl -u wg-quick@$VPN_IF)"; bad=1; fi
+  if systemctl is-active -q caddy; then echo "  ok  Caddy (HTTPS on $VPN_CORE) running"; else echo "  !   Caddy is not running (journalctl -u caddy)"; bad=1; fi
+  if caddy_beyond_vpn; then echo "  !   Caddy is listening beyond $VPN_CORE: only MERV's site belongs in it (/etc/caddy/Caddyfile)"; bad=1
+  else echo "  ok  Caddy on the VPN address only"; fi
+  if root iptables -S merv-vpn >/dev/null 2>&1; then echo "  ok  VPN devices reach MERV only"; else echo "  !   the VPN's firewall rules are missing (sudo systemctl restart wg-quick@$VPN_IF)"; bad=1; fi
+  if root test -s "$VPN_KEY" && [ "$(root stat -c %a "$VPN_KEY")" = 600 ]; then echo "  ok  VPN key private"; else echo "  !   $VPN_KEY should exist with mode 600"; bad=1; fi
+  return "$bad"
+}
+
+vpn_check() {
+  local endpoint port addr bad=0
+  endpoint="$(vpn_endpoint)"
+  port="$(vpn_port)"
+  if [ -z "$endpoint" ]; then echo "MERV's VPN is not set up: merv-core vpn setup --endpoint NAME"; return 1; fi
+  echo
+  vpn_health || bad=1
+  if ! root test -s "$VPN_CA"; then vpn_copy_ca; fi
+  if root test -s "$VPN_CA"; then echo "  ok  certificate for devices: http://$VPN_CORE/merv-ca.crt"; fi
+  vpn_mode && echo "  ok  MERV Core set to the VPN (MERV_CORE_MODE=vpn)" || { echo "  !   MERV Core isn't set to the VPN (merv-core vpn setup sets it)"; bad=1; }
+  addr="$(getent ahostsv4 "$endpoint" 2>/dev/null | awk 'NR==1 {print $1}')"
+  if [ -z "$addr" ]; then echo "  !   $endpoint doesn't resolve: devices away from home can't find it"; bad=1
+  else
+    echo "  ok  devices connect to $endpoint ($addr), UDP $port"
+    if [[ "$addr" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then
+      echo "  !   $addr is a carrier-grade NAT address: your provider shares it, so no port forward can reach you. See below."; bad=1
+    elif [[ "$addr" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; then
+      echo "  !   $addr is a private address, so it only works at home: --endpoint should be your public name"; bad=1
+    fi
+  fi
+  cat <<EOF
+
+  Can't connect from away? Check, in order:
+   1. The router forwards UDP $port to this machine ($(lan_addresses)).
+   2. Carrier-grade NAT: compare the router's Internet (WAN) address with what a
+      "what is my IP" site shows from home. If they differ, or the router's starts
+      with 100.64-100.127, your provider shares one address among customers and
+      nothing can be forwarded. Ask them for a public IPv4 address (often free,
+      sometimes called "disable CGNAT"), or use a relay: Tailscale on this Core
+      and your phone only.
+   3. The phone's WireGuard app shows "Latest handshake" once it reaches the Core.
+EOF
+  echo
+  return "$bad"
+}
+
+vpn() {
+  case "${1:-check}" in
+    setup) vpn_setup "${@:2}" ;;
+    add) vpn_add "${@:2}" ;;
+    remove) vpn_remove "${@:2}" ;;
+    list) vpn_list ;;
+    *) vpn_check ;;
+  esac
+}
+
 # ------------------------------------------------------------------- backups
 
 # MERV's memory, lessons, connectors, keys and settings, in one file sealed
@@ -661,8 +1012,13 @@ backup() {
   file="$dest/merv-backup-$(hostname)-$(date +%Y%m%d-%H%M).merv"
   pass="$(read_passphrase --twice)" || return 1
   echo "  Writing $file ..."
+  # MERV's VPN too, when it has one: its key (so devices keep working after a
+  # restore) and Caddy's certificate authority (so they keep trusting it).
+  local vpn=()
+  if root test -s "$VPN_KEY"; then vpn+=(-C /etc wireguard/merv0.key); fi
+  if root test -d "$CADDY_CA_DIR"; then vpn+=(-C "$(dirname "$CADDY_CA_DIR")" --transform 's,^local,caddy-ca,' local); fi
   if ! root tar -C "$(dirname "$MERV_DATA")" --exclude="$base/cache" --exclude="$base/browser-client" \
-        -czf - "$base" -C /etc --exclude=merv/install.conf merv 2>/dev/null |
+        -czf - "$base" -C /etc --exclude=merv/install.conf merv "${vpn[@]}" 2>/dev/null |
       openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass fd:3 3< <(printf '%s' "$pass") |
       root sh -c 'umask 077; cat > "$1"' _ "$file"; then
     root rm -f "$file"; echo "  The backup failed; nothing was kept."; return 1
@@ -693,6 +1049,14 @@ restore() {
   if root test -d "$tmp/merv"; then
     root mkdir -p "/etc/merv.before-restore-$when" && root cp -a /etc/merv/. "/etc/merv.before-restore-$when/"
     root find "$tmp/merv" -maxdepth 1 -type f ! -name install.conf -exec cp -a {} /etc/merv/ \;
+  fi
+  if root test -s "$tmp/wireguard/merv0.key"; then
+    root install -d -m 0700 /etc/wireguard && root install -m 0600 "$tmp/wireguard/merv0.key" "$VPN_KEY"
+    vpn_apply || echo "  MERV's VPN key is back, but its config could not be written (merv-core vpn check)."
+  fi
+  if root test -d "$tmp/caddy-ca" && id caddy >/dev/null 2>&1; then
+    root install -d -o caddy -g caddy "$(dirname "$CADDY_CA_DIR")" && root rm -rf "$CADDY_CA_DIR" &&
+      root cp -a "$tmp/caddy-ca" "$CADDY_CA_DIR" && root chown -R caddy:caddy "$CADDY_CA_DIR" && root systemctl restart caddy 2>/dev/null || true
   fi
   root rm -rf "$tmp"
   fix_permissions
@@ -810,6 +1174,7 @@ case "${1:-help}" in
       *) as_user_mc network check ;;
     esac ;;
   settings) root "${EDITOR:-nano}" "$ENV_FILE" && root systemctl restart merv-core ;;
+  vpn) vpn "${@:2}" ;;
   *)
     cat <<'HELP'
 merv-core — MERV Core on this mini PC
@@ -844,6 +1209,12 @@ merv-core — MERV Core on this mini PC
   settings        edit /etc/merv/core.env, then restart
 
   Keeping it reachable:
+  Without Tailscale (MERV's own VPN: WireGuard, and Caddy for HTTPS):
+  vpn setup --endpoint NAME [--port N]  set it up; NAME is your home's dynamic DNS name
+  vpn add NAME [--manager]  a device: shows its config once, as a QR code and as text;
+                            --manager lets it manage computers
+  vpn remove NAME | vpn list | vpn check   take one off / the devices / why one can't connect
+
   reachable       find it by name on your network (NAME.local), and make it boot by itself
                   (never waits at the boot menu; a new kernel is tried once, then kept)
   reboot [--yes]  restart now; a new kernel boots on trial and the old one comes back if it fails

@@ -13,6 +13,8 @@
 #   2. downloads MERV into /opt/merv/app and builds it;
 #   3. signs the mini PC in to Tailscale and shares MERV on your tailnet only
 #      (`tailscale serve`, never `funnel`: nothing is on the public internet);
+#      or, with MERV_VPN_ENDPOINT=your.home.name, no Tailscale at all: MERV's
+#      own WireGuard VPN and Caddy instead (merv-core vpn, core/README.md);
 #   4. installs the merv-core service, which starts at boot with nobody signed
 #      in and restarts itself, and a nightly update;
 #   5. asks you to sign in to Claude, once.
@@ -22,6 +24,7 @@
 set -euo pipefail
 
 BRANCH="${MERV_BRANCH:-main}"
+VPN_ENDPOINT="${MERV_VPN_ENDPOINT:-}"
 REPO="${MERV_REPO:-https://github.com/felipeact/merv.git}"
 ROOT=/opt/merv
 APP="$ROOT/app"
@@ -91,24 +94,28 @@ npm run -s vendor
 npm run -s build
 echo "MERV $(git rev-parse --short HEAD) built."
 
-say "5/7  Tailscale"
-if ! command -v tailscale >/dev/null; then
-  curl -fsSL https://tailscale.com/install.sh | sh
+if [ -n "$VPN_ENDPOINT" ]; then
+  say "5/7  No Tailscale: MERV's own VPN (set up below)"
+else
+  say "5/7  Tailscale"
+  if ! command -v tailscale >/dev/null; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+  if [ "$(tailscale status --json 2>/dev/null | jq -r .BackendState)" != "Running" ]; then
+    echo "Sign this mini PC in to the same Tailscale account as your phone."
+    echo "Open the link it prints on any device, then come back here."
+    sudo tailscale up
+  fi
+  sudo tailscale set --operator="$USER_NAME"
+  NAME="$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')"
+  [ -n "$NAME" ] && [ "$NAME" != "null" ] || die "No Tailscale name. Turn on MagicDNS in the Tailscale admin console (DNS page), then run this again."
+  if tailscale serve status 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
+    : # already shared from an earlier run
+  elif ! tailscale serve --bg "http://127.0.0.1:$PORT" >/dev/null 2>&1; then
+    die "Tailscale could not share MERV. In the Tailscale admin console, open DNS and turn on HTTPS Certificates, then run this again."
+  fi
+  echo "Shared on your tailnet as https://$NAME"
 fi
-if [ "$(tailscale status --json 2>/dev/null | jq -r .BackendState)" != "Running" ]; then
-  echo "Sign this mini PC in to the same Tailscale account as your phone."
-  echo "Open the link it prints on any device, then come back here."
-  sudo tailscale up
-fi
-sudo tailscale set --operator="$USER_NAME"
-NAME="$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')"
-[ -n "$NAME" ] && [ "$NAME" != "null" ] || die "No Tailscale name. Turn on MagicDNS in the Tailscale admin console (DNS page), then run this again."
-if tailscale serve status 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
-  : # already shared from an earlier run
-elif ! tailscale serve --bg "http://127.0.0.1:$PORT" >/dev/null 2>&1; then
-  die "Tailscale could not share MERV. In the Tailscale admin console, open DNS and turn on HTTPS Certificates, then run this again."
-fi
-echo "Shared on your tailnet as https://$NAME"
 
 say "6/7  Service"
 sudo mkdir -p /etc/merv
@@ -127,6 +134,9 @@ MERV_ALLOW_WRITES=0
 #MERV_MODEL=
 #MERV_EFFORT=
 EOF
+fi
+if [ -n "$VPN_ENDPOINT" ] && ! grep -q '^MERV_CORE_MODE=' /etc/merv/core.env; then
+  echo "MERV_CORE_MODE=vpn" | sudo tee -a /etc/merv/core.env >/dev/null
 fi
 sudo tee /etc/merv/install.conf >/dev/null <<EOF
 MERV_USER=$USER_NAME
@@ -175,7 +185,12 @@ else
   claude </dev/tty || true
 fi
 sudo systemctl enable --now merv-core >/dev/null
-sudo systemctl restart merv-core
+if [ -n "$VPN_ENDPOINT" ]; then
+  # Sets MERV_CORE_MODE=vpn and restarts MERV Core.
+  /usr/local/bin/merv-core vpn setup --endpoint "$VPN_ENDPOINT" || die "MERV's VPN did not set up; merv-core vpn setup --endpoint $VPN_ENDPOINT to try again."
+else
+  sudo systemctl restart merv-core
+fi
 
 say "MERV Core is installed."
 merv-core info

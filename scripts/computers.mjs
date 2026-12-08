@@ -525,7 +525,7 @@ async function doctor() {
   else ok('bridge and remote desktop gateway on loopback; Tailscale Funnel off')
   if (d.managers.length) {
     ok(`may manage computers from other devices: ${d.managers.join(', ')}${d.managersFrom === 'tailscale' ? " (this Core's Tailscale user; security.managers to change)" : ''}`)
-  } else warn('nobody may manage computers from other devices: Tailscale did not say who owns this Core; set security.managers')
+  } else warn('nobody may manage computers from other devices: Tailscale did not say who owns this Core; set security.managers (or, on MERV\'s own VPN: merv-core vpn add NAME --manager)')
   const l = config.limits
   ok(`limits: ${l.maxConcurrentSessions} sessions, ${l.sessionIdleTimeoutMinutes} min idle, ${l.maxSessionMinutes} min at most, lockout after ${l.maxAuthFailures} failed sign-ins for ${l.authLockoutMinutes} min`)
   if (bad) process.exitCode = 2

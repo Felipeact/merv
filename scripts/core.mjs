@@ -21,6 +21,8 @@
  *   MERV_ALLOW_WRITES=1   let MERV act (run your phone Shortcuts, shell, files)
  *   MERV_MODEL, MERV_EFFORT, MERV_SHORTCUTS   as for the bridge
  *   MERV_CORE_HOST        serve under this name instead of asking Tailscale
+ *   MERV_CORE_MODE=vpn    reached over the Core's own WireGuard network and
+ *                         Caddy (merv-core vpn) at https://10.77.0.1, not Tailscale
  *   MERV_CORE_PORT        the interface's local port (default 4173)
  */
 
@@ -32,7 +34,9 @@ import { run, vendorWasm } from './procs.mjs'
 
 const port = Number(process.env.MERV_CORE_PORT) || 4173
 
+const VPN_ADDRESS = '10.77.0.1'
 let name = process.env.MERV_CORE_HOST?.trim().replace(/\.$/, '')
+if (!name && process.env.MERV_CORE_MODE?.trim() === 'vpn') name = VPN_ADDRESS
 if (!name) {
   const found = tailnetName()
   if (found.problem) {

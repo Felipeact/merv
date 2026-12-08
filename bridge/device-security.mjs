@@ -30,6 +30,7 @@ const MERV_HOME = process.env.MERV_HOME?.trim() || join(homedir(), '.merv')
 export const PATHS = Object.freeze({
   computers: process.env.MERV_COMPUTERS?.trim() || '/etc/merv/computers.json',
   knownHosts: process.env.MERV_KNOWN_HOSTS?.trim() || '/etc/merv/known_hosts',
+  vpnPeers: process.env.MERV_VPN_PEERS?.trim() || '/etc/merv/vpn-peers.json',
   sshKey: process.env.MERV_SSH_KEY?.trim() || join(MERV_HOME, 'ssh', 'id_ed25519'),
   controlDir: join(MERV_HOME, 'ssh', 'cm'),
   audit: process.env.MERV_AUDIT_LOG?.trim() || join(MERV_HOME, 'audit.log'),
@@ -460,6 +461,7 @@ export function credentialProblems({ extra = [], ...opts } = {}) {
     [PATHS.audit, 'private'],
     [PATHS.computers, 'admin'],
     [PATHS.knownHosts, 'admin'],
+    [PATHS.vpnPeers, 'admin'],
     ...extra,
   ]
   return files.map(([p, k]) => fileProblem(p, k, opts)).filter(Boolean)
