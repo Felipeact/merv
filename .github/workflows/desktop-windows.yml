@@ -10,6 +10,9 @@ name: Windows desktop app
 on:
   push:
     branches: [main, claude/charming-newton-3pj09v]
+  # Update pull requests (Dependabot) get the checks and tests, not an installer.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +22,7 @@ concurrency:
 jobs:
   installer:
     needs: checks
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
       contents: write
