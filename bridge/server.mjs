@@ -45,6 +45,7 @@ import { appServer, desktopLink } from './app.mjs'
 import { visionServer } from './vision.mjs'
 import { makeTerminals } from './terminal.mjs'
 import { makeConnectors } from './connectors.mjs'
+import { makeConnectorOAuth } from './connector-oauth.mjs'
 import { dashServer, handleDash, lessons as LESSONS, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -333,6 +334,9 @@ const CONNECTORS = makeConnectors({
   accountDefault: process.env.MERV_ACCOUNT_CONNECTORS === '1',
 })
 const mcpServers = () => CONNECTORS.servers()
+// Connectors that sign in (OAuth), kept signed in: renewed a few minutes before they run out.
+const CONNECTOR_AUTH = makeConnectorOAuth({ connectors: CONNECTORS, log: (m) => console.warn(m) })
+CONNECTOR_AUTH.startRefresher()
 
 /** The computers MERV can open apps on: every desktop app connected to this
  *  bridge, whichever conversation asks (bridge/devices.mjs). */
@@ -1744,6 +1748,9 @@ function osHandler() {
     vault: VAULT,
     ask: answerText,
     connectors: CONNECTORS,
+    connectorAuth: CONNECTOR_AUTH,
+    // On the Core, a new connector is new reach for MERV: only those who may manage it.
+    mayManage: (req) => (IS_CORE ? NET_GUARD.authorize(principal(req), { what: 'adding a connector' }) : Promise.resolve({ ok: true })),
     lessons: LESSONS,
     webview: WEBVIEW,
     writes: ALLOW_WRITES,

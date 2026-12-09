@@ -4,6 +4,7 @@ import { readdir, stat, rm, mkdir, rename, writeFile, readFile, statfs } from 'n
 import { join, resolve, relative, isAbsolute, extname, basename, dirname, sep } from 'node:path'
 import { ensureKey, seal, unseal } from './desktop-secrets.mjs'
 import { fetchText, openRemote, vetTarget } from './net.mjs'
+import { CATALOG, catalogEntry } from './connector-catalog.mjs'
 
 /**
  * The bridge side of MERV's apps (src/ui/nexus/apps): the things a window
@@ -320,7 +321,7 @@ export function bingResults(html) {
   return results
 }
 
-export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, lessons = null, webview = null, writes = false, audit = null, originOk = (/** @type {any} */ _req) => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, connectorAuth = null, mayManage = async (/** @type {any} */ _req) => ({ ok: true }), lessons = null, webview = null, writes = false, audit = null, originOk = (/** @type {any} */ _req) => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -519,6 +520,29 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
     return total
   }
 
+  /**
+   * Where a service sends the browser back after signing in: this bridge's
+   * /os/connectors/callback as the page reaches it, either on the page's own
+   * origin (through its /bridge path) or the bridge on this machine itself.
+   * Anything else is refused, so a sign-in can't be sent somewhere else.
+   */
+  function callbackFor(req, wanted) {
+    const origin = String(req.headers.origin ?? '').replace(/\/+$/, '')
+    if (!origin || !originOk(req)) throw new Error('Origin required')
+    let u
+    try {
+      u = new URL(String(wanted ?? ''))
+    } catch {
+      throw new Error('The page gave no address to come back to.')
+    }
+    const loopback = u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)
+    if (u.origin !== origin && !loopback) throw new Error('The sign-in can only come back to this page or this machine.')
+    if (!['/os/connectors/callback', '/bridge/os/connectors/callback'].includes(u.pathname) || u.search || u.hash || u.username || u.password) {
+      throw new Error('That is not MERV\'s sign-in address.')
+    }
+    return u.href
+  }
+
   async function body(req, max = 64 * 1024) {
     let text = ''
     for await (const chunk of req) {
@@ -686,25 +710,97 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
       }
 
       /* ---------- connectors (MCP servers), see connectors.mjs */
-      if (p === '/os/connectors' && connectors) {
-        if (req.method === 'GET') return json(200, { ...connectors.list(), writes })
+      if (p.startsWith('/os/connectors') && connectors) {
+        const listed = () => ({ ...connectors.list(), writes })
+
+        // Back from a service's sign-in page: a page for the browser, not JSON.
+        if (p === '/os/connectors/callback' && req.method === 'GET') {
+          const page = (code, title, text) => {
+            res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'referrer-policy': 'no-referrer' })
+            const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+            res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><body style="font:16px system-ui;background:#05080f;color:#d8f3ff;display:grid;place-items:center;height:90vh;text-align:center"><div><h2>${esc(title)}</h2><p>${esc(text)}</p></div>`)
+            return true
+          }
+          if (!connectorAuth) return page(404, 'Not available', 'Signing in to connectors is not set up here.')
+          try {
+            const { name } = await connectorAuth.callback({ state: q.get('state'), code: q.get('code'), error: q.get('error') })
+            audit?.log?.('connector-change', { action: 'signed-in', name })
+            return page(200, `${name} is connected`, 'MERV can use it from the next conversation. You can close this tab.')
+          } catch (err) {
+            return page(400, 'Not connected', err.message)
+          }
+        }
+
+        if (p === '/os/connectors/catalog' && req.method === 'GET') {
+          const mine = connectors.list().servers
+          return json(200, { catalog: CATALOG.map((c) => ({ ...c, added: mine.find((s) => s.catalogId === c.id)?.name ?? null })) })
+        }
+
+        // The official MCP Registry: anyone can publish there, so the page says these are not checked.
+        if (p === '/os/connectors/registry' && req.method === 'GET') {
+          const term = String(q.get('q') ?? '').trim().slice(0, 60)
+          if (term.length < 2) return json(200, { results: [] })
+          const r = await fetchJson(`https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&limit=50&search=${encodeURIComponent(term)}`, { timeoutMs: 6000 })
+          const results = []
+          for (const it of Array.isArray(r?.servers) ? r.servers : []) {
+            const sv = it?.server ?? {}
+            const remote = (sv.remotes ?? []).find((x) => /^https:\/\//.test(String(x?.url ?? '')) && !/[{}]/.test(String(x.url)))
+            if (!remote) continue
+            const header = (remote.headers ?? []).find((h) => h?.isRequired && h?.name)
+            results.push({
+              name: String(sv.name ?? '').slice(0, 120),
+              title: String(sv.title ?? '').slice(0, 80) || null,
+              description: String(sv.description ?? '').slice(0, 300),
+              url: String(remote.url),
+              type: remote.type === 'sse' ? 'sse' : 'http',
+              header: header ? { name: String(header.name).slice(0, 64), description: String(header.description ?? '').slice(0, 200) } : null,
+              repository: typeof sv.repository?.url === 'string' && /^https:\/\//.test(sv.repository.url) ? sv.repository.url : null,
+            })
+          }
+          return json(200, { results })
+        }
+
+        if (p !== '/os/connectors') return json(404, { error: 'Not found' })
+        if (req.method === 'GET') return json(200, listed())
         const b = await body(req)
         const action = String(b.action ?? '')
         const name = String(b.name ?? '').slice(0, 40)
-        // More reach for MERV waits for actions on; less never does.
-        const grows = action === 'add' || (action === 'toggle' && b.enabled) || (action === 'account' && b.on)
+        // More reach for MERV waits for actions on, and for someone allowed to
+        // manage the Core; less never does.
+        const grows = ['add', 'add-catalog', 'signin'].includes(action) || (action === 'toggle' && b.enabled) || (action === 'account' && b.on)
         if (grows && !writes) return json(403, { error: 'Adding or switching on a connector needs actions on. On the Core: merv-core actions on (on a computer: MERV tray menu → allow actions).' })
+        if (grows) {
+          const may = await mayManage(req)
+          if (!may.ok) return json(403, { error: may.error })
+        }
+        let extra = {}
         try {
-          if (action === 'add') connectors.add({ name, type: b.type, url: b.url, command: b.command, args: b.args, secrets: b.secrets })
-          else if (action === 'remove') connectors.remove(name)
-          else if (action === 'toggle') connectors.toggle(name, Boolean(b.enabled))
+          if (action === 'add') {
+            connectors.add({ name, type: b.type, url: b.url, command: b.command, args: b.args, secrets: b.secrets, auth: b.auth === 'oauth' ? 'oauth' : 'none', client: b.client })
+          } else if (action === 'add-catalog') {
+            const c = catalogEntry(String(b.id ?? ''))
+            if (!c) return json(400, { error: 'MERV does not know that connector.' })
+            const token = String(b.token ?? '').trim()
+            if (c.auth === 'token' && !token) return json(400, { error: `${c.name} needs a key to connect.` })
+            const secrets = token && c.tokenHeader ? { [c.tokenHeader]: `${c.tokenPrefix ?? ''}${token}` } : {}
+            const client = c.auth === 'oauth-own-client' ? { client_id: b.clientId, client_secret: b.clientSecret } : undefined
+            if (c.auth === 'oauth-own-client' && !String(b.clientId ?? '').trim()) return json(400, { error: `${c.name} needs your own OAuth client: its ID and secret.` })
+            connectors.add({ name: name || c.id, type: 'http', url: c.url, secrets, auth: c.auth.startsWith('oauth') ? 'oauth' : 'none', client, catalogId: c.id })
+          } else if (action === 'signin') {
+            if (!connectorAuth) return json(400, { error: 'Signing in to connectors is not set up here.' })
+            extra = await connectorAuth.start(name, callbackFor(req, b.callback))
+          } else if (action === 'remove') {
+            const before = connectors.oauthGet?.(name) ?? null
+            connectors.remove(name)
+            if (before && connectorAuth) void connectorAuth.revoke(before).catch(() => {})
+          } else if (action === 'toggle') connectors.toggle(name, Boolean(b.enabled))
           else if (action === 'account') connectors.setAccount(Boolean(b.on))
           else return json(400, { error: 'unknown action' })
         } catch (err) {
           return json(400, { error: err.message })
         }
-        audit?.log?.('connector-change', { action, name: name || undefined, on: action === 'account' ? Boolean(b.on) : action === 'toggle' ? Boolean(b.enabled) : undefined })
-        return json(200, { ...connectors.list(), writes })
+        audit?.log?.('connector-change', { action, name: name || (action === 'add-catalog' ? String(b.id ?? '') : undefined), on: action === 'account' ? Boolean(b.on) : action === 'toggle' ? Boolean(b.enabled) : undefined })
+        return json(200, { ...listed(), ...extra })
       }
 
       /* ---------- what MERV has learned, see lessons.mjs */

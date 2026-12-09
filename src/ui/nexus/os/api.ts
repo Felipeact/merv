@@ -27,8 +27,37 @@ export type SearchResult = { title: string; url: string; snippet: string; image:
 export type Video = { id: string; title: string; channel: string; length: string; views: string; thumb: string }
 export type Profile = { username: string; fullName: string; assistantName: string; city: string }
 /** A connector (MCP server) MERV can use: from Claude Code's config or added in Settings. Never a key's value. */
-export type Connector = { name: string; source: 'claude' | 'merv'; type: string; target: string; secrets: string[]; enabled: boolean }
-export type Connectors = { account: boolean; servers: Connector[]; writes: boolean }
+export type Connector = {
+  name: string
+  source: 'claude' | 'merv'
+  type: string
+  target: string
+  secrets: string[]
+  enabled: boolean
+  catalogId: string | null
+  auth: 'oauth' | 'none'
+  connected?: boolean
+  needsSignIn?: boolean
+  ownClient?: boolean
+}
+export type Connectors = { account: boolean; servers: Connector[]; writes: boolean; url?: string; connected?: boolean }
+/** A connector MERV knows (bridge/connector-catalog.mjs). */
+export type CatalogEntry = {
+  id: string
+  name: string
+  author: string
+  category: string
+  description: string
+  url: string
+  auth: 'oauth' | 'oauth-own-client' | 'token' | 'none'
+  tokenHeader?: string
+  tokenHint?: string
+  setup?: string
+  docs: string
+  added: string | null
+}
+/** One found in the official MCP Registry: not checked by MERV. */
+export type RegistryHit = { name: string; title: string | null; description: string; url: string; type: 'http' | 'sse'; header: { name: string; description: string } | null; repository: string | null }
 
 /** Something MERV learned about serving the user (bridge/lessons.mjs). */
 export type Lesson = { id: string; text: string; why: string; from: 'correction' | 'preference' | 'worked'; at: string; times: number }
@@ -67,6 +96,8 @@ export const os = {
   lessons: () => get<Lessons>('/os/lessons'),
   lesson: (c: Record<string, unknown>) => post<Lessons>('/os/lessons', c),
   connector: (c: Record<string, unknown>) => post<Connectors>('/os/connectors', c),
+  connectorCatalog: () => get<{ catalog: CatalogEntry[] }>('/os/connectors/catalog'),
+  connectorRegistry: (q: string) => get<{ results: RegistryHit[] }>(`/os/connectors/registry?q=${enc(q)}`),
   webview: () => get<{ enabled: boolean; open: number }>('/os/webview'),
   webOpen: (url: string, width: number, height: number) => post<WebShot & { id: string }>('/os/webview', { action: 'open', url, width, height }),
   webAct: (id: string, act: WebAct) => post<WebShot>('/os/webview', { action: 'act', id, act }),

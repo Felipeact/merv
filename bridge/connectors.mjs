@@ -18,13 +18,19 @@ import { ensureKey, seal, unseal } from './desktop-secrets.mjs'
  * Adding one changes what MERV can run, so the bridge only allows it while
  * actions are on, and the audit log records which was added and by whom,
  * never a key. A change applies to the next conversation (reload the page).
+ *
+ * Connectors that sign in (OAuth: most hosted ones, see connector-catalog.mjs)
+ * keep their registration and tokens here too, sealed the same way; the
+ * sign-in itself is connector-oauth.mjs. One joins a conversation only while
+ * it holds a token that has not run out: a connector that needs signing in
+ * again is left out, never sent with a dead token.
  */
 
 const NAME = /^[a-z][a-z0-9_-]{1,39}$/
 const SECRET_NAME = /^[A-Za-z][\w-]{0,63}$/
 const MAX_SECRET = 4096
 
-export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allowList, accountDefault = false }) {
+export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allowList, accountDefault = false, now = () => Date.now() }) {
   const aad = (server, kind, name) => `connector:${server}:${kind}:${name}`
 
   function read() {
@@ -64,6 +70,13 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
     try {
       if (s.type === 'http' || s.type === 'sse') {
         const headers = open('header', s.headers)
+        if (s.auth === 'oauth') {
+          const o = s.oauth ?? {}
+          if (!o.tokens || o.needsSignIn || (o.expiresAt && o.expiresAt <= now())) return null
+          const t = JSON.parse(unseal(key, aad(name, 'oauth', 'tokens'), o.tokens))
+          if (!t?.access_token) return null
+          headers.Authorization = `Bearer ${t.access_token}`
+        }
         return { type: s.type, url: s.url, ...(Object.keys(headers).length ? { headers } : {}) }
       }
       const env = open('env', s.env)
@@ -71,6 +84,12 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
     } catch {
       return null
     }
+  }
+
+  /** For the page: signed in or not, never a token. */
+  function oauthStatus(o = {}) {
+    const expired = Boolean(o.expiresAt && o.expiresAt <= now())
+    return { connected: Boolean(o.tokens) && !o.needsSignIn && !expired, needsSignIn: Boolean(o.needsSignIn) || !o.tokens || expired, ownClient: Boolean(o.ownClient) }
   }
 
   return {
@@ -103,6 +122,9 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
         target: s.url ?? [s.command, ...(s.args ?? [])].filter(Boolean).join(' '),
         secrets: source === 'merv' ? [...Object.keys(s.headers ?? {}), ...Object.keys(s.env ?? {})] : [],
         enabled: source === 'merv' ? s.enabled !== false : !d.off.includes(n),
+        catalogId: source === 'merv' ? (s.catalogId ?? null) : null,
+        auth: s.auth === 'oauth' ? 'oauth' : 'none',
+        ...(s.auth === 'oauth' ? oauthStatus(s.oauth) : {}),
       })
       return {
         account: this.account(),
@@ -115,8 +137,11 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
 
     /**
      * Add (or replace) one of ours.
-     * @param {{ name: string, type: 'http'|'sse'|'stdio', url?: string, command?: string, args?: string[], secrets?: Record<string,string> }} c
+     * @param {{ name: string, type: 'http'|'sse'|'stdio', url?: string, command?: string, args?: string[], secrets?: Record<string,string>,
+     *   auth?: 'oauth' | 'none', client?: { client_id?: string, client_secret?: string }, catalogId?: string }} c
      *   secrets: header names (http) or environment variables (stdio), with their values.
+     *   auth 'oauth': it signs in (connector-oauth.mjs); client: an OAuth client
+     *   made by hand, for a server that lets no app register itself.
      */
     add(c) {
       const name = String(c?.name ?? '').trim().toLowerCase()
@@ -134,6 +159,7 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
         if (value.length > MAX_SECRET || /[\r\n\0]/.test(value)) throw new Error(`The value for ${k} does not look like a key.`)
         boxes[k] = seal(key, aad(name, kind, k), value)
       }
+      /** @type {any} */
       let entry
       if (type === 'stdio') {
         const command = String(c.command ?? '').trim()
@@ -151,7 +177,20 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
           throw new Error('A connector address must be https:// (http:// only for one on this machine).')
         }
         entry = { type, url: url.href, headers: boxes, enabled: true, at: new Date().toISOString() }
+        if (c.auth === 'oauth') {
+          entry.auth = 'oauth'
+          entry.oauth = { needsSignIn: true }
+          const id = String(c.client?.client_id ?? '').trim()
+          const secret = String(c.client?.client_secret ?? '').trim()
+          if (id || secret) {
+            if (!id || id.length > 512 || /[\r\n\0\s]/.test(id)) throw new Error('Give the OAuth client ID from the developer console.')
+            if (secret.length > 1024 || /[\r\n\0]/.test(secret)) throw new Error('That client secret does not look right.')
+            entry.oauth.ownClient = true
+            entry.oauth.client = seal(key, aad(name, 'oauth', 'client'), JSON.stringify({ client_id: id, ...(secret ? { client_secret: secret } : {}) }))
+          }
+        }
       }
+      if (c.catalogId) entry.catalogId = String(c.catalogId).slice(0, 40)
       const d = read()
       d.servers[name] = entry
       write(d)
@@ -161,8 +200,68 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
     remove(name) {
       const d = read()
       if (!Object.hasOwn(d.servers, name)) throw new Error('Only connectors added here can be removed here. Switch a Claude Code one off instead.')
+      const gone = d.servers[name]
       delete d.servers[name]
       write(d)
+      return gone
+    },
+
+    /**
+     * A signing-in connector's OAuth state, keys unsealed: for connector-oauth.mjs
+     * only, never for the page. Null if there is no such connector.
+     */
+    oauthGet(name) {
+      const s = read().servers[name]
+      if (!s || s.auth !== 'oauth') return null
+      const key = ensureKey(keyPath)
+      const o = s.oauth ?? {}
+      const open = (k) => {
+        if (!o[k]) return undefined
+        try {
+          return JSON.parse(unseal(key, aad(name, 'oauth', k), o[k]))
+        } catch {
+          return undefined
+        }
+      }
+      return {
+        url: s.url,
+        client: open('client'),
+        tokens: open('tokens'),
+        discovery: o.discovery,
+        redirectUrl: o.redirectUrl,
+        ownClient: Boolean(o.ownClient),
+        expiresAt: o.expiresAt ?? null,
+        needsSignIn: Boolean(o.needsSignIn),
+      }
+    },
+
+    /** Change it: client and tokens (objects, sealed here, null to forget), and the rest as given. */
+    oauthPut(name, patch) {
+      const d = read()
+      const s = d.servers[name]
+      if (!s || s.auth !== 'oauth') throw new Error('No connector by that name signs in.')
+      const key = ensureKey(keyPath)
+      const o = { ...(s.oauth ?? {}) }
+      for (const k of ['client', 'tokens']) {
+        if (!(k in patch)) continue
+        if (patch[k] === null || patch[k] === undefined) delete o[k]
+        else o[k] = seal(key, aad(name, 'oauth', k), JSON.stringify(patch[k]))
+      }
+      for (const k of ['discovery', 'redirectUrl', 'expiresAt', 'needsSignIn']) {
+        if (!(k in patch)) continue
+        if (patch[k] === undefined) delete o[k]
+        else o[k] = patch[k]
+      }
+      if ('tokens' in patch && !patch.tokens) delete o.expiresAt
+      s.oauth = o
+      write(d)
+    },
+
+    /** The names of every connector that signs in. */
+    oauthNames() {
+      return Object.entries(read().servers)
+        .filter(([, s]) => s.auth === 'oauth')
+        .map(([n]) => n)
     },
 
     /** Switch one on or off, whichever source it is from. */
