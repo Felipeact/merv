@@ -119,7 +119,7 @@ test('sign-in: registers MERV, sends the browser to the service, and keeps the t
 
     const file = readFileSync(join(dir, 'connectors.json'), 'utf8')
     assert.equal(/access-1|refresh-1|client-1/.test(file), false, 'tokens and registration are sealed')
-    assert.equal(statSync(join(dir, 'connectors.json')).mode & 0o777, 0o600)
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'connectors.json')).mode & 0o777, 0o600)
 
     // The token works on the real endpoint.
     const r = await fetch(`${svc.base}/mcp`, { method: 'POST', headers: connectors.servers().notes.headers })
