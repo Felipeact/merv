@@ -174,6 +174,12 @@ export function decideTool(name, allowWrites = false) {
     // built with writes on, and only reach computers the administrator enrolled.
     if (server === 'merv_network') return ['remote_terminal', 'remote_desktop_input'].includes(mcpToolOf(name)) ? allowWrites : true
 
+    // Gmail with an app password (bridge/mail.mjs). Searching, reading and a
+    // draft nobody receives are free; mail_send reaches other people, so it
+    // waits for writes — and is only built with writes on and a screen whose
+    // SEND button is the only thing that sends.
+    if (server === 'merv_mail') return mcpToolOf(name) === 'mail_send' ? allowWrites : true
+
     // Apple Shortcuts on the phone. Running one can send a message or place a
     // call, so it is an action like any other: allowed with writes, not before.
     // (The bridge also only builds the server when writes are on.)

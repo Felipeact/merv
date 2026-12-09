@@ -8,6 +8,7 @@ import { useLockGate } from './ui/useLockGate'
 import { desktop, TERMINAL } from './lib/desktop'
 import { runShortcut } from './lib/shortcuts'
 import { Diagnostics } from './ui/Diagnostics'
+import { MailConfirm } from './ui/MailConfirm'
 import { Nexus } from './ui/nexus/Nexus'
 import { registerActions } from './lib/actions'
 import { startDash } from './lib/dash'
@@ -966,6 +967,7 @@ export default function App() {
       )}
       <Boot />
       <Diagnostics />
+      <MailConfirm />
       <Ignition onStart={() => void powerOn()} />
       {(lock.gate.mode === 'unlock' || lock.gate.mode === 'setup' || lock.gate.mode === 'manage') &&
         lock.gate.status && (

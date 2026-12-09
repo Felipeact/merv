@@ -40,7 +40,20 @@ export type Connector = {
   needsSignIn?: boolean
   ownClient?: boolean
 }
-export type Connectors = { account: boolean; servers: Connector[]; writes: boolean; url?: string; connected?: boolean }
+/** Gmail with an app password (bridge/mail.mjs): the address only, never the password. */
+export type MailSetup = { address: string; enabled: boolean }
+/** The claude.ai account's connectors, as the last conversation saw them. */
+export type AccountSeen = { at: number; servers: { name: string; status: string }[] }
+export type Connectors = {
+  account: boolean
+  servers: Connector[]
+  writes: boolean
+  mail?: MailSetup | null
+  accountSeen?: AccountSeen | null
+  url?: string
+  connected?: boolean
+  tested?: boolean
+}
 /** A connector MERV knows (bridge/connector-catalog.mjs). */
 export type CatalogEntry = {
   id: string
@@ -55,6 +68,10 @@ export type CatalogEntry = {
   setup?: string
   docs: string
   added: string | null
+  /** The claude.ai account brings it: whether the last conversation saw it there. */
+  viaClaude?: { seen: boolean; status: string | null }
+  /** Gmail: works with a Google app password, no Google app needed. */
+  appPassword?: boolean
 }
 /** One found in the official MCP Registry: not checked by MERV. */
 export type RegistryHit = { name: string; title: string | null; description: string; url: string; type: 'http' | 'sse'; header: { name: string; description: string } | null; repository: string | null }
@@ -96,7 +113,7 @@ export const os = {
   lessons: () => get<Lessons>('/os/lessons'),
   lesson: (c: Record<string, unknown>) => post<Lessons>('/os/lessons', c),
   connector: (c: Record<string, unknown>) => post<Connectors>('/os/connectors', c),
-  connectorCatalog: () => get<{ catalog: CatalogEntry[] }>('/os/connectors/catalog'),
+  connectorCatalog: () => get<{ catalog: CatalogEntry[]; account: boolean; accountSeen: AccountSeen | null; mail: MailSetup | null }>('/os/connectors/catalog'),
   connectorRegistry: (q: string) => get<{ results: RegistryHit[] }>(`/os/connectors/registry?q=${enc(q)}`),
   webview: () => get<{ enabled: boolean; open: number }>('/os/webview'),
   webOpen: (url: string, width: number, height: number) => post<WebShot & { id: string }>('/os/webview', { action: 'open', url, width, height }),

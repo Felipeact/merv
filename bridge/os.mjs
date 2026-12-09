@@ -5,6 +5,7 @@ import { join, resolve, relative, isAbsolute, extname, basename, dirname, sep } 
 import { ensureKey, seal, unseal } from './desktop-secrets.mjs'
 import { fetchText, openRemote, vetTarget } from './net.mjs'
 import { CATALOG, catalogEntry } from './connector-catalog.mjs'
+import { ADDRESS, cleanPassword } from './mail.mjs'
 
 /**
  * The bridge side of MERV's apps (src/ui/nexus/apps): the things a window
@@ -321,7 +322,7 @@ export function bingResults(html) {
   return results
 }
 
-export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, connectorAuth = null, mayManage = async (/** @type {any} */ _req) => ({ ok: true }), lessons = null, webview = null, writes = false, audit = null, originOk = (/** @type {any} */ _req) => true }) {
+export function makeOs({ home, roots, devices, vault, ai = null, ask = null, connectors = null, connectorAuth = null, accountSeen = () => null, mailTest = null, mayManage = async (/** @type {any} */ _req) => ({ ok: true }), lessons = null, webview = null, writes = false, audit = null, originOk = (/** @type {any} */ _req) => true }) {
   const rootList = () => roots.filter((r) => existsSync(r))
   const profileFile = join(home, 'profile.json')
   const tileDir = join(home, 'cache', 'tiles')
@@ -711,7 +712,13 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
 
       /* ---------- connectors (MCP servers), see connectors.mjs */
       if (p.startsWith('/os/connectors') && connectors) {
-        const listed = () => ({ ...connectors.list(), writes })
+        const listed = () => ({ ...connectors.list(), writes, accountSeen: accountSeen() })
+        // A catalog entry the claude.ai account brings: whether the last conversation saw it.
+        const viaClaude = (c) => {
+          if (!c.viaClaude) return undefined
+          const hit = (accountSeen()?.servers ?? []).find((s) => s.name.toLowerCase().includes(c.name.toLowerCase()))
+          return { seen: Boolean(hit), status: hit?.status ?? null }
+        }
 
         // Back from a service's sign-in page: a page for the browser, not JSON.
         if (p === '/os/connectors/callback' && req.method === 'GET') {
@@ -733,7 +740,12 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
 
         if (p === '/os/connectors/catalog' && req.method === 'GET') {
           const mine = connectors.list().servers
-          return json(200, { catalog: CATALOG.map((c) => ({ ...c, added: mine.find((s) => s.catalogId === c.id)?.name ?? null })) })
+          return json(200, {
+            catalog: CATALOG.map((c) => ({ ...c, added: mine.find((s) => s.catalogId === c.id)?.name ?? null, ...(c.viaClaude ? { viaClaude: viaClaude(c) } : {}) })),
+            account: connectors.account(),
+            accountSeen: accountSeen(),
+            mail: connectors.mailStatus?.() ?? null,
+          })
         }
 
         // The official MCP Registry: anyone can publish there, so the page says these are not checked.
@@ -767,7 +779,7 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
         const name = String(b.name ?? '').slice(0, 40)
         // More reach for MERV waits for actions on, and for someone allowed to
         // manage the Core; less never does.
-        const grows = ['add', 'add-catalog', 'signin'].includes(action) || (action === 'toggle' && b.enabled) || (action === 'account' && b.on)
+        const grows = ['add', 'add-catalog', 'signin', 'mail-set'].includes(action) || (action === 'toggle' && b.enabled) || (['account', 'mail-toggle'].includes(action) && b.on)
         if (grows && !writes) return json(403, { error: 'Adding or switching on a connector needs actions on. On the Core: merv-core actions on (on a computer: MERV tray menu → allow actions).' })
         if (grows) {
           const may = await mayManage(req)
@@ -795,11 +807,40 @@ export function makeOs({ home, roots, devices, vault, ai = null, ask = null, con
             if (before && connectorAuth) void connectorAuth.revoke(before).catch(() => {})
           } else if (action === 'toggle') connectors.toggle(name, Boolean(b.enabled))
           else if (action === 'account') connectors.setAccount(Boolean(b.on))
+          else if (action === 'mail-set') {
+            // Gmail with an app password: checked against Google before it is kept.
+            const address = String(b.address ?? '').trim().slice(0, 254)
+            const password = cleanPassword(b.password)
+            if (!ADDRESS.test(address)) return json(400, { error: 'That is not an email address.' })
+            if (!password) return json(400, { error: 'An app password is 16 letters, as Google shows it (spaces are fine).' })
+            if (!mailTest) return json(400, { error: 'Mail is not available here.' })
+            try {
+              await mailTest({ address, password })
+            } catch (err) {
+              return json(400, { error: err.message })
+            }
+            connectors.mailSet(address, password)
+          } else if (action === 'mail-test') {
+            const creds = connectors.mailGet()
+            if (!creds) return json(400, { error: 'Gmail with an app password is not set up, or is switched off.' })
+            if (!mailTest) return json(400, { error: 'Mail is not available here.' })
+            try {
+              await mailTest(creds)
+            } catch (err) {
+              return json(400, { error: err.message })
+            }
+            extra = { tested: true }
+          } else if (action === 'mail-toggle') connectors.mailToggle(Boolean(b.on))
+          else if (action === 'mail-remove') connectors.mailRemove()
           else return json(400, { error: 'unknown action' })
         } catch (err) {
           return json(400, { error: err.message })
         }
-        audit?.log?.('connector-change', { action, name: name || (action === 'add-catalog' ? String(b.id ?? '') : undefined), on: action === 'account' ? Boolean(b.on) : action === 'toggle' ? Boolean(b.enabled) : undefined })
+        if (action !== 'mail-test') {
+          // Which connector changed and how, never an address or a password.
+          const what = action.startsWith('mail-') ? 'gmail-app-password' : name || (action === 'add-catalog' ? String(b.id ?? '') : undefined)
+          audit?.log?.('connector-change', { action, name: what, on: ['account', 'mail-toggle'].includes(action) ? Boolean(b.on) : action === 'toggle' ? Boolean(b.enabled) : undefined })
+        }
         return json(200, { ...listed(), ...extra })
       }
 

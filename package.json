@@ -33,6 +33,8 @@
     "@napi-rs/canvas": "^1.2.1",
     "electron-updater": "^6.8.11",
     "guacamole-common-js": "^1.6.0",
+    "imapflow": "2.12.2",
+    "nodemailer": "10.6.5",
     "ws": "^8.21.1",
     "zod": "^4.4.3"
   },

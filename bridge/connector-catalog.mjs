@@ -12,6 +12,12 @@
  *   token             a key or personal token, sent in `tokenHeader`
  *   none              works with no sign-in (`tokenHeader` takes an optional key)
  *
+ * Two more ways, for the Google ones that need an OAuth client:
+ *   viaClaude     the claude.ai account has it (Claude's own Google app):
+ *                 the account switch brings it in, nothing to set up here
+ *   appPassword   Gmail only: a Google app password over IMAP and SMTP,
+ *                 MERV's own mail tools (mail.mjs), no client at all
+ *
  * Anything else comes from the MCP Registry search (marked as not checked)
  * or is added by hand as a custom connector.
  */
@@ -21,7 +27,7 @@
  *   id: string, name: string, author: string, category: string, description: string,
  *   url: string, auth: 'oauth' | 'oauth-own-client' | 'token' | 'none',
  *   tokenHeader?: string, tokenPrefix?: string, tokenHint?: string, setup?: string,
- *   docs: string,
+ *   docs: string, viaClaude?: boolean, appPassword?: boolean,
  * }} CatalogEntry
  */
 
@@ -130,19 +136,19 @@ export const CATALOG = [
   {
     id: 'gmail', name: 'Gmail', author: 'Google', category: 'Communication',
     description: 'Search your mail, read whole threads, and draft replies.',
-    url: 'https://gmailmcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP,
+    url: 'https://gmailmcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP, viaClaude: true, appPassword: true,
     docs: 'https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server',
   },
   {
     id: 'google-calendar', name: 'Google Calendar', author: 'Google', category: 'Productivity',
     description: 'Your calendars and events: find, create and change them.',
-    url: 'https://calendarmcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP,
+    url: 'https://calendarmcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP, viaClaude: true,
     docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
   },
   {
     id: 'google-drive', name: 'Google Drive', author: 'Google', category: 'Productivity',
     description: 'Search and read the files in your Google Drive.',
-    url: 'https://drivemcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP,
+    url: 'https://drivemcp.googleapis.com/mcp/v1', auth: 'oauth-own-client', setup: GOOGLE_SETUP, viaClaude: true,
     docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
   },
   {

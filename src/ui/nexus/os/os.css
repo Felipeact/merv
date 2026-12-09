@@ -853,3 +853,8 @@ h3.md-h, h4.md-h { font-size: 15px; color: #93c5fd; }
 .cn-chip.warn { color: #f59e0b; background: rgba(245, 158, 11, 0.14); }
 .cn-chip.off { color: rgba(255, 255, 255, 0.5); background: rgba(255, 255, 255, 0.07); }
 .cn-mini { font: 600 9px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: rgba(0, 245, 255, 0.6); text-align: center; }
+.cn-more { display: grid; gap: 10px; }
+.cn-more > summary { cursor: pointer; font-size: 10px; letter-spacing: 0.14em; color: rgba(0, 245, 255, 0.55); padding: 4px 0; }
+.cn-more[open] > summary { color: #00f5ff; }
+.st-form a { color: #7cc4ff; }
+.st-form .ap-input { width: 100%; box-sizing: border-box; min-width: 0; }

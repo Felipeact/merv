@@ -42,6 +42,7 @@ type Frame = {
   servers?: Array<string | { name?: string }>
   items?: Check[]
   done?: boolean
+  mail?: unknown
 }
 
 /** One start-up check, as the boot sequence shows it (bridge/checks.mjs). */
@@ -106,6 +107,13 @@ export type CaptureResult = { data?: string; mimeType?: string; error?: string }
 let onCapture: ((req: CaptureRequest) => Promise<CaptureResult>) | null = null
 export function watchCapture(fn: (req: CaptureRequest) => Promise<CaptureResult>) {
   onCapture = fn
+}
+
+/** A mail MERV wants to send (bridge/mail.mjs). Only the user's SEND press sends it. */
+export type MailToConfirm = { to: string[]; cc: string[]; subject: string; body: string }
+let onMailConfirm: ((mail: MailToConfirm) => Promise<boolean>) | null = null
+export function watchMailConfirm(fn: ((mail: MailToConfirm) => Promise<boolean>) | null) {
+  onMailConfirm = fn
 }
 
 /** Blades arrive the same way panels do — pushed mid-turn, so the article is
@@ -272,6 +280,18 @@ function dispatch(ws: WebSocket) {
           .then(reply)
           .catch((err) => reply({ error: String(err?.message ?? err) }))
       }
+    } else if (msg.type === 'mail-confirm' && msg.id) {
+      // Always answered, like a capture: the bridge holds the turn for it.
+      const id = msg.id
+      const m = (msg.mail ?? {}) as Record<string, unknown>
+      const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
+      const ask = onMailConfirm
+      const decided = ask
+        ? ask({ to: list(m.to), cc: list(m.cc), subject: String(m.subject ?? ''), body: String(m.body ?? '') }).catch(() => false)
+        : Promise.resolve(false)
+      void decided.then((send) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id, send: send === true }))
+      })
     } else if (msg.type === 'ui' && msg.op) {
       // A `ui` frame with no args is normal — reset and clear take none — so an
       // absent args object is an empty one, not a reason to drop the command.

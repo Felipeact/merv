@@ -5,12 +5,13 @@ import { ensureKey, seal, unseal } from './desktop-secrets.mjs'
 /**
  * Connectors (MCP servers) MERV can use, managed from Settings → Connectors.
  *
- * Three sources, merged into the servers each new conversation gets:
+ * Four sources, merged into the servers each new conversation gets:
  *   - the ones in Claude Code's own config (~/.claude.json), as before, minus
  *     any you switch off here;
  *   - the ones you add here, kept in MERV_HOME/connectors.json (mode 600),
  *     with their keys and tokens sealed with MERV's secret key (the same
  *     AES-256-GCM as the vault), never in plain text;
+ *   - Gmail with an app password (mail.mjs), its password sealed here too;
  *   - optionally, the connectors on your claude.ai account (mail, calendar,
  *     drive…), which that account manages: they are added at claude.ai, and
  *     only switched on or off here.
@@ -36,9 +37,14 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
   function read() {
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8'))
-      return { account: raw.account ?? null, off: Array.isArray(raw.off) ? raw.off : [], servers: raw.servers && typeof raw.servers === 'object' ? raw.servers : {} }
+      return {
+        account: raw.account ?? null,
+        off: Array.isArray(raw.off) ? raw.off : [],
+        servers: raw.servers && typeof raw.servers === 'object' ? raw.servers : {},
+        mail: raw.mail && typeof raw.mail === 'object' ? raw.mail : null,
+      }
     } catch {
-      return { account: null, off: [], servers: {} }
+      return { account: null, off: [], servers: {}, mail: null }
     }
   }
   function write(data) {
@@ -128,6 +134,7 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
       })
       return {
         account: this.account(),
+        mail: this.mailStatus(),
         servers: [
           ...Object.entries(fromClaude()).map(([n, s]) => view(n, s, 'claude')),
           ...Object.entries(d.servers).map(([n, s]) => view(n, s, 'merv')),
@@ -278,6 +285,41 @@ export function makeConnectors({ file, keyPath, claudeServers = () => ({}), allo
     setAccount(on) {
       const d = read()
       d.account = Boolean(on)
+      write(d)
+    },
+
+    /**
+     * Gmail with an app password (mail.mjs): the address, and the password
+     * sealed like every other key. mailGet opens it for a connection, and
+     * only while it is switched on; mailStatus is what the page sees.
+     */
+    mailGet() {
+      const m = read().mail
+      if (!m?.address || !m.password || m.enabled === false) return null
+      try {
+        return { address: m.address, password: unseal(ensureKey(keyPath), aad('mail', 'password', 'gmail'), m.password) }
+      } catch {
+        return null
+      }
+    },
+    mailStatus() {
+      const m = read().mail
+      return m?.address ? { address: m.address, enabled: m.enabled !== false } : null
+    },
+    mailSet(address, password) {
+      const d = read()
+      d.mail = { address, password: seal(ensureKey(keyPath), aad('mail', 'password', 'gmail'), password), enabled: true }
+      write(d)
+    },
+    mailToggle(on) {
+      const d = read()
+      if (!d.mail) throw new Error('Gmail with an app password is not set up.')
+      d.mail.enabled = Boolean(on)
+      write(d)
+    },
+    mailRemove() {
+      const d = read()
+      d.mail = null
       write(d)
     },
   }

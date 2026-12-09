@@ -46,6 +46,7 @@ import { visionServer } from './vision.mjs'
 import { makeTerminals } from './terminal.mjs'
 import { makeConnectors } from './connectors.mjs'
 import { makeConnectorOAuth } from './connector-oauth.mjs'
+import { gmailClient, mailServer } from './mail.mjs'
 import { dashServer, handleDash, lessons as LESSONS, importStores, noteAnswer, noteBrain, noteSession, noteTool, noteTurn, startDashboard, MERV_HOME } from './dashboard.mjs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -334,6 +335,15 @@ const CONNECTORS = makeConnectors({
   accountDefault: process.env.MERV_ACCOUNT_CONNECTORS === '1',
 })
 const mcpServers = () => CONNECTORS.servers()
+// Gmail with an app password (mail.mjs), when it is set up and switched on.
+const mailClient = () => {
+  const c = CONNECTORS.mailGet()
+  return c ? gmailClient(c) : null
+}
+const mailOn = () => Boolean(CONNECTORS.mailStatus()?.enabled)
+// The claude.ai account's connectors, as the last conversation saw them: the
+// only place MERV can learn which the account has (Settings → Connectors).
+let ACCOUNT_SEEN = null
 // Connectors that sign in (OAuth), kept signed in: renewed a few minutes before they run out.
 const CONNECTOR_AUTH = makeConnectorOAuth({ connectors: CONNECTORS, log: (m) => console.warn(m) })
 CONNECTOR_AUTH.startRefresher()
@@ -707,6 +717,9 @@ const PROMPT_TOOLS = `Using tools:
   "I'll check that now" — go silent, use it, then answer. The user sees a
   spinner; they don't need commentary.
 - Never speak a file path, URL, ID or raw JSON aloud unless asked. Summarise.
+- Mail tools (mail_*), when they are there, are the user's Gmail. Before
+  mail_send, say in a sentence who it goes to and what it says; the screen
+  then shows it with SEND and CANCEL, and only their press sends it.
 - Never append a sources list, citations, or markdown links. Every word you write
   is read out loud, and a URL becomes "aitch tee tee pee colon slash slash".
   Put the source in the panel as a short tag like "REUTERS" instead.
@@ -1749,6 +1762,8 @@ function osHandler() {
     ask: answerText,
     connectors: CONNECTORS,
     connectorAuth: CONNECTOR_AUTH,
+    accountSeen: () => ACCOUNT_SEEN,
+    mailTest: (creds) => gmailClient(creds).test(),
     // On the Core, a new connector is new reach for MERV: only those who may manage it.
     mayManage: (req) => (IS_CORE ? NET_GUARD.authorize(principal(req), { what: 'adding a connector' }) : Promise.resolve({ ok: true })),
     lessons: LESSONS,
@@ -1860,6 +1875,9 @@ async function answerHeadless(question, { actions = false, wear = 'phone', netAu
           // phone or AirPods reaches whichever desktop app is connected.
           ...(DISABLED.has('devices') ? {} : { merv_devices: devicesServer(DEVICES, { allowWrites: ALLOW_WRITES, from: 'your phone', tailnet: () => readTailnet(), network: DISABLED.has('network') ? null : NETWORK, desktop: DISABLED.has('network') ? null : REMOTE_DESKTOP, netAuth }) }),
           ...networkTools({ who, authorize: netAuth }),
+          // Mail without a screen: search, read and drafts. Sending needs a
+          // screen to press SEND on, so it is not built here.
+          ...(mailOn() ? { merv_mail: mailServer({ client: mailClient }) } : {}),
         },
         systemPrompt: [
           PROMPT_CORE,
@@ -2311,6 +2329,19 @@ wss.on('connection', (socket, req) => {
           : {}),
         // The camera, which unlike everything else here has to ask and wait.
         ...(DISABLED.has('camera') ? {} : { merv_eyes: visionServer(ask) }),
+        // Gmail with an app password. Sending shows the whole mail on this
+        // screen with SEND and CANCEL; only the press sends it.
+        ...(mailOn()
+          ? {
+              merv_mail: mailServer({
+                client: mailClient,
+                allowWrites: ALLOW_WRITES,
+                confirm: (m) => ask('mail-confirm', { mail: m }, 120_000).then((r) => r?.send === true, () => false),
+                audit: AUDIT,
+                who: isPhone ? 'the phone' : 'a MERV screen',
+              }),
+            }
+          : {}),
         // The command centre's own store — tasks, schedule, memory. Local
         // JSON files under MERV_HOME, nothing outward-facing.
         merv_dash: dashServer(),
@@ -2448,6 +2479,13 @@ wss.on('connection', (socket, req) => {
               const usable = (msg.mcp_servers ?? [])
                 .filter((s) => s.status !== 'needs-auth' && s.status !== 'failed')
                 .map((s) => s.name)
+              const ours = new Set(Object.keys(mcpServers()))
+              if (CONNECTORS.account()) ACCOUNT_SEEN = {
+                at: Date.now(),
+                servers: (msg.mcp_servers ?? [])
+                  .filter((s) => /^claude\.ai /i.test(String(s.name)) && !ours.has(s.name))
+                  .map((s) => ({ name: String(s.name).slice(0, 80), status: String(s.status ?? '') })),
+              }
               send({ type: 'ready', servers: usable })
               noteBrain('ready', msg.model ?? MODEL)
               console.log(`[merv] ${usable.length} MCP servers available`)

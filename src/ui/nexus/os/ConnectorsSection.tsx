@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check, Copy, ExternalLink, LogIn, Plug, Plus, Search, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeft, Check, Copy, ExternalLink, LogIn, Mail, Plug, Plus, Search, Trash2 } from 'lucide-react'
 import { C, mono, raj } from '../theme'
 import { notify } from '../data'
-import { bridgeUrl, os, type CatalogEntry, type Connector, type Connectors, type RegistryHit } from './api'
+import { bridgeUrl, os, type AccountSeen, type CatalogEntry, type Connector, type Connectors, type RegistryHit } from './api'
 import { Btn, Err, Spin, useLoad } from './ui'
 
 /**
@@ -20,6 +20,12 @@ const SIGN_IN: Record<CatalogEntry['auth'], string> = { oauth: 'Required', 'oaut
 
 /** Where the service sends the browser back: the bridge, as this page reaches it. */
 const callbackUrl = () => new URL(bridgeUrl('/os/connectors/callback'), location.href).href
+
+/** One of the claude.ai account's connectors, as the last conversation saw it. */
+function seenInClaude(seen: AccountSeen | null | undefined, name: string) {
+  return (seen?.servers ?? []).find((s) => s.name.toLowerCase().includes(name.toLowerCase())) ?? null
+}
+const CLAUDE_CONNECTORS = 'https://claude.ai/settings/connectors'
 
 export function ConnectorsSection() {
   const c = useLoad(() => os.connectors())
@@ -147,6 +153,37 @@ function Yours({ data, busy, act, signIn, onBrowse }: { data: Connectors; busy: 
           {data.account ? 'ON' : 'OFF'}
         </Btn>
       </div>
+      {data.account && (
+        <div className="nx-kv">
+          <small style={{ ...mono, opacity: 0.6 }}>
+            {data.accountSeen?.servers.length
+              ? `SEEN LAST CONVERSATION: ${data.accountSeen.servers.map((x) => `${x.name.replace(/^claude\.ai /i, '')}${x.status === 'needs-auth' ? ' (sign in at claude.ai)' : x.status === 'failed' ? ' (failed)' : ''}`).join(' · ')}`
+              : 'NONE SEEN YET: START A CONVERSATION, OR ADD THEM AT CLAUDE.AI → SETTINGS → CONNECTORS'}
+          </small>
+        </div>
+      )}
+      {data.mail && (
+        <div className="nx-kv">
+          <span style={{ minWidth: 0 }}>
+            <b style={{ ...raj }}>Gmail</b> {data.mail.enabled ? <span className="cn-chip ok">ON</span> : <span className="cn-chip off">OFF</span>}{' '}
+            <small style={{ ...mono, opacity: 0.55 }}>APP PASSWORD · IMAP/SMTP</small>
+            <small style={{ display: 'block', opacity: 0.5, ...mono }}>{data.mail.address}</small>
+          </span>
+          <span style={{ display: 'flex', gap: 6, flex: 'none' }}>
+            {data.mail.enabled && (
+              <Btn small tone="ghost" disabled={busy} onClick={() => void act({ action: 'mail-test' }, 'Gmail answered')}>
+                TEST
+              </Btn>
+            )}
+            <Btn small tone={data.mail.enabled ? 'green' : 'ghost'} disabled={busy} onClick={() => void act({ action: 'mail-toggle', on: !data.mail?.enabled })}>
+              {data.mail.enabled ? 'ON' : 'OFF'}
+            </Btn>
+            <Btn small tone="red" disabled={busy} title="Remove" onClick={() => confirm('Remove Gmail? The app password is deleted from MERV. Delete it at Google too: myaccount.google.com/apppasswords.') && void act({ action: 'mail-remove' })}>
+              <Trash2 size={12} />
+            </Btn>
+          </span>
+        </div>
+      )}
       {data.servers.length === 0 && (
         <div className="nx-kv">
           <span style={{ opacity: 0.6 }}>No connectors yet.</span>
@@ -204,6 +241,8 @@ function Browse({ onOpen }: { onOpen: (c: CatalogEntry) => void }) {
               <small style={{ ...mono }}>
                 {c.category.toUpperCase()}
                 {c.added ? ' · ADDED' : ''}
+                {c.appPassword && cat.data?.mail ? ' · APP PASSWORD' : ''}
+                {c.viaClaude?.seen && cat.data?.account ? ' · VIA CLAUDE' : ''}
               </small>
               <em style={{ ...raj }}>{c.description}</em>
             </span>
@@ -256,7 +295,7 @@ function Details({ entry, data, busy, onBack, act, signIn }: { entry: CatalogEnt
         </div>
         <div className="nx-kv">
           <span>Sign-in</span>
-          <span>{SIGN_IN[entry.auth]}</span>
+          <span>{entry.appPassword ? 'App password, or through Claude' : entry.viaClaude ? 'Through Claude, or your own app' : SIGN_IN[entry.auth]}</span>
         </div>
         <div className="nx-kv">
           <span style={{ minWidth: 0 }}>
@@ -273,49 +312,145 @@ function Details({ entry, data, busy, onBack, act, signIn }: { entry: CatalogEnt
         </a>
       </div>
 
-      {!mine && entry.auth === 'oauth-own-client' && (
-        <div className="nx-card st-form">
-          <p className="ap-note" style={{ ...raj }}>{entry.setup}</p>
-          <label>
-            <small style={{ ...mono }}>REDIRECT URI TO REGISTER</small>
-            <span className="ap-row">
-              <input className="ap-input" readOnly value={redirect} style={{ flex: 1 }} />
-              <Btn small tone="ghost" onClick={() => copy(redirect)}>
-                <Copy size={12} />
-              </Btn>
-            </span>
-          </label>
-          <label>
-            <small style={{ ...mono }}>CLIENT ID</small>
-            <input className="ap-input" value={clientId} onChange={(e) => setClientId(e.target.value)} autoComplete="off" />
-          </label>
-          <label>
-            <small style={{ ...mono }}>CLIENT SECRET</small>
-            <input className="ap-input" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} autoComplete="off" />
-          </label>
-        </div>
-      )}
-      {!mine && (entry.auth === 'token' || (entry.auth === 'none' && entry.tokenHeader)) && (
-        <div className="nx-card st-form">
-          <label>
-            <small style={{ ...mono }}>{entry.auth === 'token' ? 'KEY' : 'KEY (OPTIONAL)'}</small>
-            <input className="ap-input" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
-          </label>
-          <p className="ap-note" style={{ ...raj }}>{entry.tokenHint} It is encrypted on MERV's bridge and can't be read back.</p>
-        </div>
-      )}
+      {entry.appPassword && <AppPassword data={data} busy={busy} act={act} />}
+      {entry.viaClaude && <ThroughClaude entry={entry} data={data} busy={busy} act={act} />}
 
+      {(entry.appPassword || entry.viaClaude) && <OwnApp>{ownApp()}</OwnApp>}
+      {!(entry.appPassword || entry.viaClaude) && ownApp()}
+    </div>
+  )
+
+  function ownApp() {
+    return (
+      <>
+        {!mine && entry.auth === 'oauth-own-client' && (
+          <div className="nx-card st-form">
+            <p className="ap-note" style={{ ...raj }}>{entry.setup}</p>
+            <label>
+              <small style={{ ...mono }}>REDIRECT URI TO REGISTER</small>
+              <span className="ap-row">
+                <input className="ap-input" readOnly value={redirect} style={{ flex: 1 }} />
+                <Btn small tone="ghost" onClick={() => copy(redirect)}>
+                  <Copy size={12} />
+                </Btn>
+              </span>
+            </label>
+            <label>
+              <small style={{ ...mono }}>CLIENT ID</small>
+              <input className="ap-input" value={clientId} onChange={(e) => setClientId(e.target.value)} autoComplete="off" />
+            </label>
+            <label>
+              <small style={{ ...mono }}>CLIENT SECRET</small>
+              <input className="ap-input" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} autoComplete="off" />
+            </label>
+          </div>
+        )}
+        {!mine && (entry.auth === 'token' || (entry.auth === 'none' && entry.tokenHeader)) && (
+          <div className="nx-card st-form">
+            <label>
+              <small style={{ ...mono }}>{entry.auth === 'token' ? 'KEY' : 'KEY (OPTIONAL)'}</small>
+              <input className="ap-input" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+            </label>
+            <p className="ap-note" style={{ ...raj }}>{entry.tokenHint} It is encrypted on MERV's bridge and can't be read back.</p>
+          </div>
+        )}
+
+        <div className="ap-row">
+          <span style={{ flex: 1, opacity: 0.6, fontSize: 12, ...raj }}>
+            {mine ? (mine.auth === 'oauth' ? (mine.connected ? 'Connected.' : 'Added: sign in to finish.') : 'Added.') : entry.auth.startsWith('oauth') ? `You sign in on ${entry.author}'s own page.` : ''}
+          </span>
+          {mine && mine.auth !== 'oauth' ? (
+            <Btn small tone="green" disabled>
+              <Check size={13} /> CONNECTED
+            </Btn>
+          ) : (
+            <Btn small disabled={busy || !data.writes || !ready} onClick={() => void connect()}>
+              {mine?.connected ? 'SIGN IN AGAIN' : 'CONNECT'}
+            </Btn>
+          )}
+        </div>
+      </>
+    )
+  }
+}
+
+/** The Google way that needs a Google Cloud app: kept, but folded away. */
+function OwnApp({ children }: { children: ReactNode }) {
+  return (
+    <details className="cn-more">
+      <summary style={{ ...mono }}>OR USE YOUR OWN GOOGLE APP (CLIENT ID)</summary>
+      {children}
+    </details>
+  )
+}
+
+/** Gmail with a Google app password: IMAP and SMTP, nothing registered anywhere. */
+function AppPassword({ data, busy, act }: { data: Connectors; busy: boolean; act: Act }) {
+  const [address, setAddress] = useState(data.mail?.address ?? '')
+  const [password, setPassword] = useState('')
+  const ready = /.+@.+\..+/.test(address.trim()) && password.replace(/\s+/g, '').length === 16
+  async function save() {
+    const r = await act({ action: 'mail-set', address: address.trim(), password }, 'Gmail is connected')
+    if (r) setPassword('')
+  }
+  return (
+    <div className="nx-card st-form">
+      <b style={{ ...raj }}>
+        <Mail size={14} style={{ verticalAlign: -2 }} /> Use an app password {data.mail?.enabled && <span className="cn-chip ok">CONNECTED</span>}
+      </b>
+      <p className="ap-note" style={{ ...raj }}>
+        No Google app or client ID. Make an app password at{' '}
+        <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer noopener">
+          myaccount.google.com/apppasswords
+        </a>{' '}
+        (it needs 2-Step Verification on) and paste its 16 letters here. MERV can then search, read and draft your mail; sending needs actions on, and every mail waits on the screen for your SEND. It reaches all your mail: delete the app password at Google whenever you like.
+      </p>
+      <label>
+        <small style={{ ...mono }}>GMAIL ADDRESS</small>
+        <input className="ap-input" type="email" value={address} onChange={(e) => setAddress(e.target.value)} autoComplete="off" placeholder="you@gmail.com" />
+      </label>
+      <label>
+        <small style={{ ...mono }}>APP PASSWORD</small>
+        <input className="ap-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" placeholder="xxxx xxxx xxxx xxxx" />
+      </label>
       <div className="ap-row">
-        <span style={{ flex: 1, opacity: 0.6, fontSize: 12, ...raj }}>
-          {mine ? (mine.auth === 'oauth' ? (mine.connected ? 'Connected.' : 'Added: sign in to finish.') : 'Added.') : entry.auth.startsWith('oauth') ? `You sign in on ${entry.author}'s own page.` : ''}
-        </span>
-        {mine && mine.auth !== 'oauth' ? (
-          <Btn small tone="green" disabled>
-            <Check size={13} /> CONNECTED
-          </Btn>
-        ) : (
-          <Btn small disabled={busy || !data.writes || !ready} onClick={() => void connect()}>
-            {mine?.connected ? 'SIGN IN AGAIN' : 'CONNECT'}
+        <span style={{ flex: 1, opacity: 0.6, fontSize: 12, ...raj }}>MERV signs in to Gmail once to check it, then keeps it encrypted.</span>
+        <Btn small disabled={busy || !data.writes || !ready} onClick={() => void save()}>
+          {data.mail ? 'REPLACE' : 'CONNECT'}
+        </Btn>
+      </div>
+    </div>
+  )
+}
+
+/** The claude.ai account's own Google connection, which needs nothing set up here. */
+function ThroughClaude({ entry, data, busy, act }: { entry: CatalogEntry; data: Connectors; busy: boolean; act: Act }) {
+  const seen = seenInClaude(data.accountSeen, entry.name)
+  const state = !data.account
+    ? null
+    : seen && seen.status !== 'needs-auth' && seen.status !== 'failed'
+      ? 'ok'
+      : seen?.status === 'needs-auth'
+        ? 'auth'
+        : 'unseen'
+  return (
+    <div className="nx-card st-form">
+      <b style={{ ...raj }}>
+        Use your Claude connection {state === 'ok' && <span className="cn-chip ok">CONNECTED THROUGH CLAUDE</span>}
+      </b>
+      <p className="ap-note" style={{ ...raj }}>
+        {state === null && `If ${entry.name} is connected in Claude (claude.ai → Settings → Connectors), MERV can use it through MERV's claude.ai account: no client ID, no second sign-in. This brings in all of that account's connectors.`}
+        {state === 'ok' && `MERV reaches ${entry.name} through the claude.ai account.`}
+        {state === 'auth' && `${entry.name} is on the claude.ai account but needs signing in again there.`}
+        {state === 'unseen' && `The claude.ai connectors are on, but the last conversation did not bring ${entry.name}. Connect it at claude.ai → Settings → Connectors, then start a new conversation (reload the page).`}
+      </p>
+      <div className="ap-row">
+        <a className="cn-link" href={CLAUDE_CONNECTORS} target="_blank" rel="noreferrer noopener" style={{ flex: 1, fontSize: 12, ...raj }}>
+          claude.ai connectors <ExternalLink size={12} style={{ verticalAlign: -2 }} />
+        </a>
+        {!data.account && (
+          <Btn small disabled={busy || !data.writes} onClick={() => void act({ action: 'account', on: true }, 'claude.ai connectors on')}>
+            CONNECT
           </Btn>
         )}
       </div>
